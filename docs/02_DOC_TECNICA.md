@@ -400,6 +400,21 @@ Está **por debajo de la referencia sin desenfoque**: el `gblur` ha dejado de co
 
 Se arregló ordenando las comprobaciones —las frases que dicen las dos direcciones van antes que los atajos— y hay 20 formas de escribirlo cubiertas en `test-montaje.js`.
 
+### Capturas de la interfaz
+
+`scripts/capturar.js` las hace con el **propio Electron**. Los navegadores en modo headless no valen: la interfaz mantiene abierta una conexión SSE para el progreso de los trabajos, así que nunca hay «red inactiva» y tanto Chrome como Edge se quedan esperando indefinidamente. `webContents.capturePage()` no depende de eso.
+
+```bash
+# consola 1
+PORT=4399 NO_OPEN=1 node server/index.js
+# consola 2
+env -u ELECTRON_RUN_AS_NODE npx electron scripts/capturar.js docs/img/ui
+```
+
+> Si lo lanzas desde una terminal de VS Code hay que quitar `ELECTRON_RUN_AS_NODE`, que VS Code exporta a 1: con esa variable puesta Electron arranca como un Node pelado, `require('electron')` devuelve una ruta en vez de la API y el script muere diciendo que `app` es `undefined`.
+
+El **Editor** no se captura: sin un proyecto cargado la aplicación se queda en la vista Crear. Esa hay que hacerla a mano con una serie abierta.
+
 ### Pruebas del motor de montaje
 
 `node test-montaje.js` (27 comprobaciones, no gasta API: el material lo fabrica ffmpeg). Vigila, por orden de importancia, que **la duración del segmento sale exacta** —todo el programa se apoya en que el plano dura lo que dura la locución—, que ninguna combinación se cuelga, y que los tres encajes y los dos tipos de fuente producen un MP4 válido. Con `--bench` mide además el encaje `blur`.

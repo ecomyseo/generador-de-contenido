@@ -193,6 +193,8 @@ Un clon recién hecho arranca y funciona: `npm install && npm start`, y a poner 
 
 ### 1 · Crear la serie
 
+![La pantalla de crear una serie](docs/img/ui/01-crear.jpg)
+
 Pestaña **Crear**. Eliges de dónde sale el contenido:
 
 | Fuente | Qué hace |
@@ -229,6 +231,8 @@ Un libro entero no se manda de golpe: se resume por partes, luego se diseña la 
 > **Ya tienes tus guiones escritos?** Perfecto. Ponlos en el formato de marcadores (`[VOZ]`, `[IMAGEN IA]`, `[RÓTULO]`, `[MÚSICA]`, `[ESCENA]`) y pulsa *Importar*. El generador es opcional.
 
 ### 2 · Tu voz
+
+![La pantalla de grabar tu voz, con los cinco párrafos](docs/img/ui/02-mi-voz.jpg)
 
 Pestaña **Mi voz**. Grabas cinco párrafos desde el navegador —están escritos a propósito para cubrir registros distintos: narración neutra, preguntas, cifras, tensión y cierre cálido— y el programa crea una **voz clonada tuya** en ElevenLabs que locuta toda la serie.
 
@@ -276,6 +280,8 @@ Se apaga en **Ajustes → Estilo → Movimiento de labios** si prefieres el comp
 | **Vídeo** | Gemini (Veo) · **Grok Imagine** · fal.ai (Kling) · Replicate · Freepik | según presupuesto |
 | **Voz y clonado** | **ElevenLabs** · OpenAI TTS · Gemini TTS | ElevenLabs |
 | **Música** | ElevenLabs Music · Replicate · fal.ai | ElevenLabs |
+
+![Ajustes: las claves de API, una por servicio](docs/img/ui/03-ajustes.jpg)
 
 Se elige proveedor **por tarea** en Ajustes. **Ninguna clave es obligatoria**: funciona con las que tengas. Las claves viven en un `.env` local y no salen de tu ordenador.
 

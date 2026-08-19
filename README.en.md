@@ -162,6 +162,8 @@ Fill in **only the ones you'll use** — none are required, and the program star
 
 ### 1 · Create the series
 
+![The create-a-series screen](docs/img/ui/01-crear.jpg)
+
 The **Create** tab. Pick where the content comes from:
 
 | Source | What it does |
@@ -198,6 +200,8 @@ A whole book doesn't get sent in one go: it's summarised in parts, then the outl
 > **Already have your scripts?** Great. Put them in the marker format (`[VOZ]`, `[IMAGEN IA]`, `[RÓTULO]`, `[MÚSICA]`, `[ESCENA]`) and hit *Import*. The generator is optional.
 
 ### 2 · Your voice
+
+![The voice-recording screen, with the five paragraphs](docs/img/ui/02-mi-voz.jpg)
 
 The **My voice** tab. You record five paragraphs in the browser — deliberately written to cover different registers: neutral narration, questions, numbers, tension and a warm close — and the program creates a **clone of your voice** on ElevenLabs that narrates the whole series.
 
@@ -247,6 +251,8 @@ Turn it off in **Settings → Style → Lip movement** if you prefer the old beh
 | **Video** | Gemini (Veo) · **Grok Imagine** · fal.ai (Kling) · Replicate · Freepik | budget-dependent |
 | **Voice and cloning** | **ElevenLabs** · OpenAI TTS · Gemini TTS | ElevenLabs |
 | **Music** | ElevenLabs Music · Replicate · fal.ai | ElevenLabs |
+
+![Settings: one API key field per service](docs/img/ui/03-ajustes.jpg)
 
 You choose a provider **per task** in Settings. **No key is mandatory**: it runs with whatever you have. Keys live in a local `.env` and never leave your machine.
 
