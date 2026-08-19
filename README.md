@@ -60,8 +60,9 @@ Descarga de [Releases](../../releases) el que te toque:
 | | `GeneradorContenido-portable-*.exe` | Un solo fichero, no instala nada |
 | **macOS** | `GeneradorContenido-*-mac-arm64.dmg` | Apple Silicon (M1 y posteriores) |
 | | `GeneradorContenido-*-mac-x64.dmg` | Intel |
-| **Linux** | `GeneradorContenido-*-linux-x64.AppImage` | Vale en cualquier distribución. `chmod +x` y a correr |
-| | `GeneradorContenido-*-linux-x64.deb` | Debian, Ubuntu y derivadas |
+| **Linux** | `GeneradorContenido-*-linux-x86_64.AppImage` | Vale en cualquier distribución. `chmod +x` y a correr |
+| | `GeneradorContenido-*-linux-amd64.deb` | Debian, Ubuntu y derivadas |
+| | `GeneradorContenido-*-linux-x64.tar.gz` | Descomprimir y ejecutar, sin instalar nada |
 
 Las sumas `SHA256SUMS.txt` van en cada release, por si quieres comprobar que el fichero es el que se publicó.
 
@@ -76,8 +77,8 @@ xattr -cr "/Applications/Generador de Contenido.app"
 #### Linux: el AppImage
 
 ```bash
-chmod +x GeneradorContenido-*-linux-x64.AppImage
-./GeneradorContenido-*-linux-x64.AppImage
+chmod +x GeneradorContenido-*.AppImage
+./GeneradorContenido-*.AppImage
 ```
 
 Para que los rótulos y los subtítulos salgan con una tipografía decente, ten instaladas las DejaVu (`fonts-dejavu` en Debian/Ubuntu). El programa las usa solo en Linux, donde Georgia y Arial no vienen de serie.

@@ -60,8 +60,9 @@ Grab the one you need from [Releases](../../releases):
 | | `GeneradorContenido-portable-*.exe` | Single file, installs nothing |
 | **macOS** | `GeneradorContenido-*-mac-arm64.dmg` | Apple Silicon (M1 and later) |
 | | `GeneradorContenido-*-mac-x64.dmg` | Intel |
-| **Linux** | `GeneradorContenido-*-linux-x64.AppImage` | Works on any distro. `chmod +x` and run |
-| | `GeneradorContenido-*-linux-x64.deb` | Debian, Ubuntu and derivatives |
+| **Linux** | `GeneradorContenido-*-linux-x86_64.AppImage` | Works on any distro. `chmod +x` and run |
+| | `GeneradorContenido-*-linux-amd64.deb` | Debian, Ubuntu and derivatives |
+| | `GeneradorContenido-*-linux-x64.tar.gz` | Extract and run, installs nothing |
 
 Every release ships a `SHA256SUMS.txt` if you want to verify what you downloaded.
 
@@ -76,8 +77,8 @@ xattr -cr "/Applications/Generador de Contenido.app"
 #### Linux: the AppImage
 
 ```bash
-chmod +x GeneradorContenido-*-linux-x64.AppImage
-./GeneradorContenido-*-linux-x64.AppImage
+chmod +x GeneradorContenido-*.AppImage
+./GeneradorContenido-*.AppImage
 ```
 
 Install the DejaVu fonts (`fonts-dejavu` on Debian/Ubuntu) so burned-in titles and subtitles get a decent typeface. The app only reaches for them on Linux, where Georgia and Arial don't ship by default.
