@@ -1,0 +1,41 @@
+# Pruebas en cada empujón y en cada pull request.
+#
+# Se ejecutan en los tres sistemas a propósito: el motor de montaje llama a
+# ffmpeg y construye cadenas de filtros con rutas dentro, que es justo el tipo
+# de cosa que funciona en Windows y se rompe en Linux sin que nadie se entere.
+
+name: Pruebas
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  pruebas:
+    name: ${{ matrix.nombre }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest,  nombre: Linux }
+          - { os: windows-latest, nombre: Windows }
+          - { os: macos-latest,   nombre: macOS }
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - run: npm ci
+
+      - name: Sincronía labial y alta de proveedores
+        run: node test-labios.js
+
+      - name: Motor de montaje
+        run: node test-montaje.js

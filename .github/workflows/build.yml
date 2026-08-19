@@ -1,0 +1,135 @@
+# Compila la aplicación para Windows, macOS y Linux, y la publica en Releases.
+#
+# Por qué existe: el instalador de macOS NO se puede generar desde Windows
+# (necesita hdiutil, que solo está en macOS), y ffmpeg-static descarga solo el
+# binario del sistema donde se instala. Cada sistema tiene que compilarse en su
+# propio sistema, y GitHub da runners de los tres gratis en repos públicos.
+#
+#   git tag v0.1.1 && git push origin v0.1.1     compila y publica la release
+#   pestaña Actions → Run workflow                compila sin publicar
+
+name: Compilar y publicar
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      publicar:
+        description: 'Publicar una release además de compilar'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write        # hace falta para crear la release
+
+jobs:
+
+  # Las pruebas van ANTES de compilar: compilar tres sistemas son ~20 minutos,
+  # y no tiene sentido gastarlos para descubrir al final que algo estaba roto.
+  pruebas:
+    name: Pruebas
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+      - name: Sincronía labial y alta de proveedores
+        run: node test-labios.js
+      - name: Motor de montaje
+        run: node test-montaje.js
+      - name: Revisión del entorno
+        run: npm run doctor || true    # avisa de claves ausentes, y aquí no hay ninguna
+
+  compilar:
+    name: ${{ matrix.nombre }}
+    needs: pruebas
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false          # que un sistema falle no debe dejar sin binarios a los otros
+      matrix:
+        include:
+          - os: windows-latest
+            nombre: Windows
+            comando: npm run build
+          - os: macos-latest
+            nombre: macOS
+            comando: npm run build-mac
+          - os: ubuntu-latest
+            nombre: Linux
+            comando: npm run build-linux
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - run: npm ci
+
+      - name: Compilar
+        run: ${{ matrix.comando }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Sin certificado de Apple no hay nada que firmar. Sin esto,
+          # electron-builder se pone a buscar uno y tumba la compilación.
+          CSC_IDENTITY_AUTO_DISCOVERY: false
+
+      - name: Guardar los artefactos
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.nombre }}
+          retention-days: 14
+          if-no-files-found: error
+          path: |
+            dist/*.exe
+            dist/*.zip
+            dist/*.dmg
+            dist/*.AppImage
+            dist/*.deb
+            dist/*.tar.gz
+            dist/*.blockmap
+
+  publicar:
+    name: Publicar la release
+    needs: compilar
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/v') || inputs.publicar
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Recoger lo compilado en los tres sistemas
+        uses: actions/download-artifact@v4
+        with:
+          path: artefactos
+
+      - name: Calcular los SHA-256
+        run: |
+          cd artefactos
+          find . -type f \( -name '*.exe' -o -name '*.zip' -o -name '*.dmg' \
+                         -o -name '*.AppImage' -o -name '*.deb' -o -name '*.tar.gz' \) \
+            -exec sha256sum {} \; | sed 's|\./[^/]*/||' | sort > ../SHA256SUMS.txt
+          cd ..
+          echo "--- SHA256SUMS.txt ---"
+          cat SHA256SUMS.txt
+
+      - name: Publicar
+        uses: softprops/action-gh-release@v2
+        with:
+          draft: true          # se revisa antes de que lo vea nadie
+          generate_release_notes: true
+          files: |
+            artefactos/**/*.exe
+            artefactos/**/*.zip
+            artefactos/**/*.dmg
+            artefactos/**/*.AppImage
+            artefactos/**/*.deb
+            artefactos/**/*.tar.gz
+            artefactos/**/*.blockmap
+            SHA256SUMS.txt
