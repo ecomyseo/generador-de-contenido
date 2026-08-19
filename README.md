@@ -19,6 +19,26 @@ con rótulos, subtítulos y capítulos. Todo en tu ordenador.
 
 </div>
 
+<div align="center">
+
+![Cuatro planos de un episodio montado con el programa](docs/img/demo.gif)
+
+**Esto no es un montaje de ejemplo: es un episodio real, entero, hecho con el programa.**
+Guion escrito por IA, imágenes generadas, voz clonada y montaje automático.
+
+### ▶ [Episodios completos en YouTube](https://www.youtube.com/@podcastElOcasoRomano)
+
+</div>
+
+---
+
+## Hecho con esto
+
+![Planos de cuatro episodios distintos](docs/img/muestras.jpg)
+
+Cuatro episodios distintos de la misma serie. El **canal entero** —guiones, voz, imágenes y montaje— sale de este programa:
+**[youtube.com/@podcastElOcasoRomano](https://www.youtube.com/@podcastElOcasoRomano)**
+
 ---
 
 ## Qué es
@@ -354,6 +374,14 @@ Si mandas un *pull request*:
   ```
   La segunda falla sola si el desfase de sincronía se pasa de 0,5 s.
 - **Nunca subas un `.env`**, ni una clave, ni una ruta tuya de disco.
+
+## Quién lo hace
+
+Lo escribe **Ecom Experts** (Gustavo Martos). Si te dedicas al comercio electrónico,
+el otro sitio donde ando es [gmartos.es](https://gmartos.es): módulos, tutoriales y
+ayuda para **PrestaShop en español**. No tiene que ver con esto, pero por si te sirve.
+
+El canal donde se ve el resultado: [youtube.com/@podcastElOcasoRomano](https://www.youtube.com/@podcastElOcasoRomano).
 
 ## Licencia
 

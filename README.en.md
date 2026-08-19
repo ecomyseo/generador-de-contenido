@@ -19,6 +19,28 @@ episode as an MP4 with titles, subtitles and chapters. All on your own machine.
 
 </div>
 
+<div align="center">
+
+![Four shots from an episode assembled by the program](docs/img/demo.gif)
+
+**This isn't a mock-up: it's a real, complete episode made with the program.**
+Script written by AI, images generated, voice cloned, assembly automatic.
+
+### ▶ [Full episodes on YouTube](https://www.youtube.com/@podcastElOcasoRomano)
+
+</div>
+
+---
+
+## Made with this
+
+![Shots from four different episodes](docs/img/muestras.jpg)
+
+Four different episodes of the same series. The **entire channel** — scripts, voice, images and assembly — comes out of this program:
+**[youtube.com/@podcastElOcasoRomano](https://www.youtube.com/@podcastElOcasoRomano)**
+
+> The episodes are in Spanish, but the program writes in whatever language you ask it to.
+
 ---
 
 ## What it is
@@ -325,6 +347,14 @@ If you send a pull request:
 - **Never commit a `.env`**, a key, or a path off your own disk.
 
 Spanish and English are both fine in issues and PRs.
+
+## Who makes it
+
+Written by **Ecom Experts** (Gustavo Martos). If you happen to work with e-commerce,
+my other corner of the internet is [gmartos.es](https://gmartos.es): modules, tutorials
+and help for **PrestaShop, in Spanish**. Unrelated to this, but there it is.
+
+The channel where you can see the output: [youtube.com/@podcastElOcasoRomano](https://www.youtube.com/@podcastElOcasoRomano).
 
 ## License
 
