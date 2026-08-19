@@ -1,0 +1,24 @@
+# Finales de linea normalizados a LF en el repositorio.
+#
+# Sin esto, cada fichero que se toca desde Windows entra con CRLF y ademas
+# el detector de licencias de GitHub no reconocia la AFL-3.0.
+* text=auto eol=lf
+
+# El texto de la licencia va literal: nada de sustituciones ni normalizaciones
+# que puedan alterar una sola letra.
+LICENSE text eol=lf
+
+# Binarios: que Git no los toque.
+*.png  binary
+*.jpg  binary
+*.jpeg binary
+*.gif  binary
+*.ico  binary
+*.mp4  binary
+*.mp3  binary
+*.wav  binary
+*.woff2 binary
+*.exe  binary
+
+# Los .sh tienen que llevar LF aunque se editen en Windows, o no arrancan.
+*.sh text eol=lf
