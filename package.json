@@ -1,0 +1,124 @@
+{
+  "name": "generador-de-contenido",
+  "version": "1.0.0",
+  "description": "Genera guiones con IA desde un libro, un tema o tu propio codigo; crea imagenes, voz, musica y video; y monta el episodio final con ffmpeg.",
+  "author": "Ecom Experts <ecomyseo@gmail.com>",
+  "license": "AFL-3.0",
+  "type": "commonjs",
+  "main": "electron/main.js",
+  "scripts": {
+    "start": "electron .",
+    "server": "node server/index.js",
+    "dev": "electron . --dev",
+    "doctor": "node server/doctor.js",
+    "build": "electron-builder --win",
+    "build-console": "node build.js"
+  },
+  "bin": "server/index.js",
+  "pkg": {
+    "targets": [
+      "node22-win-x64"
+    ],
+    "outputPath": "dist",
+    "assets": [
+      "public/**/*",
+      "docs/**/*",
+      ".env.example"
+    ],
+    "scripts": [
+      "server/**/*.js"
+    ]
+  },
+  "engines": {
+    "node": ">=18.17"
+  },
+  "dependencies": {
+    "express": "^4.19.2",
+    "ffmpeg-static": "^5.2.0",
+    "ffprobe-static": "^3.1.0"
+  },
+  "devDependencies": {
+    "@yao-pkg/pkg": "^6.21.0",
+    "electron": "^43.2.0",
+    "electron-builder": "^26.15.3"
+  },
+  "build": {
+    "appId": "com.ecomexperts.generadorcontenido",
+    "productName": "Generador de Contenido",
+    "copyright": "Copyright 2026 Ecom Experts",
+    "directories": {
+      "output": "dist",
+      "buildResources": "electron"
+    },
+    "files": [
+      "electron/**/*",
+      "server/**/*",
+      "public/**/*",
+      "docs/**/*",
+      ".env.example",
+      "node_modules/express/**/*",
+      "node_modules/**/*",
+      "!node_modules/electron/**/*",
+      "!node_modules/electron-builder/**/*",
+      "!node_modules/@yao-pkg/**/*",
+      "!node_modules/ffmpeg-static/**/*",
+      "!node_modules/ffprobe-static/**/*",
+      "!dist/**/*",
+      "!data/**/*",
+      "!output/**/*",
+      "!media/**/*",
+      "!.env"
+    ],
+    "extraResources": [
+      {
+        "from": "node_modules/ffmpeg-static/ffmpeg.exe",
+        "to": "bin/ffmpeg.exe"
+      },
+      {
+        "from": "node_modules/ffprobe-static/bin/win32/x64/ffprobe.exe",
+        "to": "bin/ffprobe.exe"
+      }
+    ],
+    "win": {
+      "icon": "electron/icon.ico",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "artifactName": "GeneradorContenido-${version}-${arch}.${ext}"
+    },
+    "portable": {
+      "artifactName": "GeneradorContenido-portable-${version}.exe"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Generador de Contenido",
+      "installerIcon": "electron/icon.ico",
+      "uninstallerIcon": "electron/icon.ico",
+      "installerLanguages": [
+        "es_ES"
+      ],
+      "language": "1034"
+    }
+  }
+}

@@ -1,0 +1,19 @@
+# Claves de API — NUNCA se sube
+.env
+
+# Dependencias y compilados
+node_modules/
+dist/
+
+# Datos del usuario: proyectos, material generado, grabaciones de voz
+data/
+output/
+
+# Temporales
+*.log
+.tmptest/
+.DS_Store
+Thumbs.db
+
+# Imagenes de prueba propias (no forman parte del codigo)
+media/

@@ -1,0 +1,995 @@
+# GENERADOR DE CONTENIDO — Documentación técnica
+
+**Versión:** 1.0.0 · **Autor:** Ecom Experts · **Licencia:** AFL-3.0
+**Stack:** Node.js ≥18.17 · Express 4 · ffmpeg-static · front vanilla (sin framework, sin build)
+
+---
+
+## 1. Arquitectura
+
+Aplicación local cliente-servidor. El servidor Node hace de orquestador entre las APIs de IA y `ffmpeg`; el navegador es solo la interfaz. No hay base de datos: **el estado vive en un único JSON** y los binarios en disco.
+
+```
+generador-de-contenido/
+├── ARRANCAR.bat            Lanzador Windows (instala deps la primera vez)
+├── package.json
+├── .env                    Claves de API (creado desde .env.example, NO se comparte)
+├── test-render.js          Prueba del motor de montaje sin gastar API
+│
+├── server/
+│   ├── index.js            Arranque Express, estáticos, apertura del navegador
+│   ├── config.js           Parser .env propio + ajustes persistentes + claves
+│   ├── generator.js        Fuente -> escaleta -> guiones (escribe el kit .md)
+│   ├── extract.js          PDF/DOCX/EPUB/TXT -> texto (lector ZIP propio)
+│   ├── voices.js           Grabación, limpieza de audio y clonado de voz
+│   ├── parser.js           Markdown del guion  ->  episodios / planos
+│   ├── project.js          Estado en data/project.json + gestión de assets
+│   ├── studio.js           Operaciones de producción y orquestación del render
+│   ├── ffmpeg.js           Motor de montaje (Ken Burns, concat, mezcla, ASS/SRT)
+│   ├── jobs.js             Cola en memoria con progreso por SSE
+│   ├── routes.js           API HTTP
+│   ├── doctor.js           Diagnóstico del entorno (npm run doctor)
+│   └── providers/
+│       ├── index.js        Registro y enrutado capacidad -> proveedor
+│       ├── http.js         fetch con reintentos, backoff y timeouts
+│       ├── gemini.js       Imagen 4 · Veo · Gemini texto · Gemini TTS
+│       ├── openai.js       gpt-image-1 · TTS · GPT
+│       ├── elevenlabs.js   Voz · Music · Sound effects
+│       ├── claude.js       Messages API (texto)
+│       ├── replicate.js    Flux · Kling · MusicGen (predicciones con sondeo)
+│       ├── fal.js          Flux · Kling · Veo · audio (síncrono)
+│       └── freepik.js      MAGNIFIC: upscale, relight, style · Mystic · Kling
+│
+├── public/                 index.html · app.js · styles.css
+├── docs/                   Esta documentación
+├── data/                   [generado] project.json, settings.json, assets/
+└── output/                 [generado] MP4, MP3, SRT, capítulos
+```
+
+---
+
+## 2. El parser (`parser.js`)
+
+### 2.1 Gramática reconocida
+
+```
+# EPISODIO <n> — <TÍTULO>
+**~15 min · Libro I · <subtítulo>**
+### <Sección> — <timecode>
+[IMAGEN IA] <prompt en inglés>
+[VOZ] <narración>
+[RÓTULO] <texto en pantalla>
+[MÚSICA] <indicación>
+[ESCENA] <dramatización>
+```
+
+También reconoce las variantes del guion de podcast: `[SONIDO]`, `[ESCENA SONORA]`, `[DECIR FECHA]`, y las etiquetas sin tilde (`[ROTULO]`, `[MUSICA]`).
+
+Un beat puede ocupar varias líneas: las continuaciones se concatenan hasta una línea en blanco o un nuevo marcador.
+
+Hay dos marcadores más que **también abren plano**, y que producen planos que no se generan con IA:
+
+| Marcador | `shot.kind` | Origen de la imagen |
+|---|---|---|
+| `[IMAGEN IA] <prompt>` | `ai-image` | La genera el proveedor de imagen |
+| `[CAPTURA] Pantalla: … \| Se debe ver: … \| Cómo llegar: …` | `screenshot` | La hace el usuario; se valida por visión |
+| `[IMAGEN WEB] <n> — <por qué>` | `web-image` | Foto real descargada de la página de origen |
+
+> **El número va FUERA del corchete.** `TAG_RE` es `/^\[([A-ZÁÉÍÓÚÑ ]+)\]\s*(.*)$/`: dentro de los corchetes solo caben letras y espacios, así que `[IMAGEN WEB 3]` **no casaría**. Como el modelo lo escribe así la mitad de las veces, `normalizeScript()` lo reescribe a `[IMAGEN WEB] 3 …` antes de parsear (también acepta `[FOTO WEB n]` y `[WEB n]`). El número acaba en `shot.webImageIndex`.
+
+### 2.2 Construcción de planos
+
+**Regla:** cada marcador de imagen abre un plano. Todo lo que sigue —voz, rótulos, escena, música— pertenece a ese plano hasta el siguiente.
+
+Los beats que aparecen **antes** del primer `[IMAGEN IA]` del episodio (típicamente un `[MÚSICA]` de arranque) se acumulan en un buffer y se vuelcan en el primer plano real. Sin esto se creaban planos fantasma sin imagen y toda la numeración se desplazaba.
+
+Cada plano recibe una clave `<episodio>.<ordinal>` — `1.1`, `1.2`… — que es exactamente la nomenclatura de los documentos `03_PROMPTS_IMAGENES.md` (`**1.3**`) y `04_PROMPTS_VIDEOS.md` (`**Plano 1.3**`). Así se enriquece cada plano con:
+
+- el prompt canónico de imagen (doc 03),
+- el prompt de vídeo, la indicación de cámara y la duración sugerida (doc 04),
+- y los títulos SEO de la biblia (doc 05 §8).
+
+Del kit actual salen **10 episodios, 72 planos, 125 bloques de voz y 49 rótulos**, cifras que coinciden con el recuento directo de marcadores en los `.md`.
+
+---
+
+## 3. Modelo de datos (`data/project.json`)
+
+```jsonc
+{
+  "name": "El OCASO ROMANO — Serie documental",
+  "sourceDir": "...",
+  "episodes": [{
+    "n": 1, "title": "...", "subtitle": "...", "seoTitle": "...",
+    "wordCount": 1013,
+    "music":   { "prompt": "...", "file": "assets/ep01/music/....mp3" },
+    "youtube": { "title": "...", "description": "...", "tags": [] },
+    "podcast": { "narration": ["..."], "outputFile": null },
+    "outputFile": null,
+    "shots": [{
+      "id": "ep01_s01", "n": 1, "key": "1.1",
+      "section": "Gancho — 0:00",
+      "imagePrompt": "...", "videoPrompt": "...",
+      "camera": "dolly-in muy lento (push-in), 6 s",
+      "suggestedDuration": 6,
+      "narration": ["...", "..."],   // líneas [VOZ]
+      "titles":    ["..."],          // líneas [RÓTULO]
+      "scene": "...",                // [ESCENA]
+      "music": "...",                // [MÚSICA]
+
+      "images":  [{ "file": "assets/ep01/images/...png", "provider": "gemini", "model": "imagen-4.0-generate-001", "prompt": "...", "createdAt": "..." }],
+      "selectedImage": "assets/ep01/images/...png",
+      "videos":  [{ "file": "...", "duration": 6.0, ... }],
+      "selectedVideo": null,
+      "voiceFile": "assets/ep01/voice/...mp3",
+      "voiceDuration": 43.7,
+      "locked": false
+    }]
+  }]
+}
+```
+
+**Rutas:** en el JSON siempre son relativas a `data/`, con `/` como separador. `project.abs()` y `project.rel()` hacen la conversión. Eso permite servirlas tal cual desde `/assets/<ruta>` y mover la carpeta del proyecto sin romper nada.
+
+**Reimportación no destructiva.** `importFromSource()` reparsea el markdown y reinyecta los assets del proyecto anterior emparejando por `shot.id`. Si un plano está `locked`, además conserva sus prompts editados a mano.
+
+---
+
+## 4. Capa de proveedores
+
+### 4.1 Contrato
+
+Cada proveedor exporta `{ id, name, caps, ...métodos }`. El registro enruta capacidad → método:
+
+| Capacidad | Método | Firma de entrada | Devuelve |
+|---|---|---|---|
+| `image` | `generateImage` | `{prompt, negative, aspect, count}` | `[{buffer, ext, model, provider}]` |
+| `video` | `generateVideo` | `{prompt, imageBuffer\|imageDataUri, durationSec, aspect, onProgress}` | `{buffer, ext, ...}` |
+| `voice` | `tts` | `{text, voice, model}` | `{buffer, ext, ...}` |
+| `music` | `music` | `{prompt, durationSec}` | `{buffer, ext, ...}` |
+| `text` | `text` | `{system, prompt, maxTokens}` | `string` |
+
+`providers.call(cap, args, forzado?)` resuelve el proveedor desde `settings.providers[cap]`, comprueba que hay clave y lanza un error legible si no. Añadir un proveedor nuevo = un fichero en `providers/` + una línea en el registro.
+
+### 4.2 Detalles por proveedor
+
+**Gemini** (`https://generativelanguage.googleapis.com/v1beta/models`, cabecera `x-goog-api-key`)
+- Imagen: `POST /{modelo}:predict` con `{instances:[{prompt}], parameters:{sampleCount, aspectRatio}}`. Devuelve `predictions[].bytesBase64Encoded`.
+- **Imagen 4 ya no acepta `negativePrompt`** (responde `400 Setting negativePrompt is no longer supported`). El prompt negativo de Ajustes solo se envía a los proveedores que lo soportan (Flux vía fal/Replicate).
+- `callPredictTolerant()` absorbe este tipo de cambios: ante un 400 que diga *no longer supported* / *Unknown name*, identifica el parámetro citado, lo elimina y reintenta. Si Google retira otro parámetro opcional mañana, el lote no se muere.
+- Si el modelo configurado empieza por `gemini-`, se usa la vía multimodal `:generateContent` con `responseModalities:['IMAGE']`.
+- Vídeo (Veo): `POST /{modelo}:predictLongRunning` → operación de larga duración. Se sondea `GET /v1beta/{op.name}` cada 5 s hasta 15 minutos. La URI del vídeo se descarga añadiendo `?key=`.
+- TTS: `:generateContent` con `responseModalities:['AUDIO']`. Devuelve **PCM crudo**; `pcmToWav()` le pone la cabecera RIFF con el sample rate que anuncia el `mimeType`.
+
+**Modelos permitidos** (normativa del proyecto, validados en `pick()`): `gemini-3-flash-preview`, `gemini-3-pro-preview`, `gemini-flash-latest` *(por defecto)*, `gemini-flash-lite-latest`, `imagen-4.0-generate-001`, `imagen-4.0-ultra-generate-001`. Si se configura otro, se avisa por consola y se cae al de fábrica.
+Veo y Gemini TTS quedan fuera de esa lista: son **campo libre** en Ajustes porque su nomenclatura cambia con frecuencia. Si Google renombra el modelo, se corrige ahí sin tocar código.
+
+**ElevenLabs** — `POST /v1/text-to-speech/{voiceId}?output_format=mp3_44100_128`, cabecera `xi-api-key`, cuerpo `{text, model_id, voice_settings}`. `GET /v1/voices` puebla el desplegable. `POST /v1/music` y `POST /v1/sound-generation` para música y efectos.
+
+**OpenAI** — `POST /v1/images/generations` (`gpt-image-1`, devuelve `b64_json`), `POST /v1/audio/speech`, `POST /v1/chat/completions`.
+
+**Claude** — `POST /v1/messages` con `x-api-key` y `anthropic-version: 2023-06-01`.
+
+**Replicate** — `POST /v1/models/{owner}/{name}/predictions` (o `/v1/predictions` con `version` si el modelo lleva `:`), sondeo de `GET /v1/predictions/{id}`. La salida puede ser string, array u objeto: `run()` extrae la primera URL en cualquiera de los tres casos.
+
+**fal.ai** — `POST https://fal.run/{modelId}` con `Authorization: Key <k>`, síncrono. `collectUrls()` recorre la respuesta recursivamente porque el esquema varía entre modelos.
+
+### 4.3 Robustez de red (`http.js`)
+
+`AbortController` con timeout por llamada (3 min texto/imagen, 10–15 min vídeo). Reintentos con backoff exponencial (2s, 4s, 8s… tope 30 s) **solo** ante `429` y `5xx`: un `400` es culpa del prompt y reintentar es tirar dinero. Los errores incluyen proveedor, código y los primeros 600 caracteres del cuerpo.
+
+---
+
+## 5. El motor de montaje (`ffmpeg.js`)
+
+### 5.1 Principio de sincronía
+
+```
+duración_plano = max(minShotDuration, voiceDuration + padStart + padEnd)
+```
+
+Si el plano no tiene narración, se usa la duración sugerida por el doc 04. **Vídeo y audio se generan por separado pero con la misma duración exacta por plano**, así la concatenación no puede desincronizarse: el error acumulado medido en un episodio real de 7:29 es de **46 milisegundos**.
+
+### 5.2 Ken Burns
+
+Se genera con `zoompan` alimentado por `-loop 1 -framerate FPS -t D`, con `d=1` para que cada fotograma de entrada produzca uno de salida y la variable `on` avance de verdad (con `d=N` el zoom se atasca y da el típico tirón).
+
+La imagen se preescala a `zoom × 1.12` (no al doble): es lo justo para que el recorte nunca se quede sin píxeles, y baja el coste del filtro a la mitad.
+
+El movimiento se deduce del texto de cámara del guion:
+
+| Guion dice | Movimiento |
+|---|---|
+| dolly-in / push-in / acercamiento | `zoomin` |
+| pull-back / retroceso | `zoomout` |
+| paneo de izquierda a derecha | `panright` |
+| paneo de derecha a izquierda | `panleft` |
+| tilt ascendente / hacia el cielo | `tiltup` |
+| órbita / parallax / cámara fija | `zoomin` lento |
+| *(sin indicación)* | alterna cíclicamente entre los seis |
+
+Las expresiones de `zoompan` se construyen **sin comas** (`'1+0.16*on/449'` en vez de `min(zoom+0.001,1.16)`) para no tener que escapar el filtergraph. Nada de `min()`/`max()`.
+
+### 5.3 Cadena completa
+
+```
+Por plano:
+  vídeo → [clip: -stream_loop -1, scale/crop, fps]  ó  [imagen: zoompan]
+        → fade in/out → yuv420p → seg_NNN.mp4        (sin audio)
+  audio → [voz: adelay(padStart), apad, -t D]  ó  [anullsrc -t D]
+        → aud_NNN.wav                                (48 kHz estéreo)
+
+Concatenación:
+  concat demuxer + -c copy          (vídeo: todos los segmentos son idénticos)
+  concat demuxer + pcm_s16le        (audio)
+
+Mezcla:
+  [música] volume, atrim, afade in/out
+  [voz]    asplit
+  sidechaincompress(música ← voz)   ducking automático
+  amix + alimiter
+
+Mux final:
+  con rótulos:  -vf ass=titles.ass[,subtitles=subs.srt] -c:v libx264
+  sin rótulos:  -c:v copy
+  audio: aac 192k · +faststart
+```
+
+**Doble codificación evitada.** Si se van a quemar rótulos, el mux recodifica todo el vídeo de todas formas; en ese caso los segmentos se generan con `-preset veryfast -crf (CRF-5)` porque son un paso intermedio. Si no se queman, el mux copia y los segmentos se generan ya con la calidad final. Esta optimización redujo el montaje de un episodio de 7:29 de **445 s a 334 s** sin tocar la calidad de salida.
+
+**Escapado de rutas en Windows.** El filtro `ass=`/`subtitles=` es un infierno de escapado con rutas absolutas que llevan `Z:\` y espacios. Se resuelve ejecutando `ffmpeg` con `cwd` en el directorio de trabajo del episodio y pasando **solo nombres de fichero relativos**.
+
+**Degradación controlada.** Si `libass` falla (fuente inexistente, por ejemplo), `muxFinal()` lo registra y reintenta **sin** los filtros de subtítulos en vez de perder todo el render. El `.ass` y el `.srt` se exportan siempre por separado.
+
+### 5.4 Rótulos y subtítulos
+
+Los rótulos se generan como **ASS** con estilo propio (serif dorada `&H005BB4D9` = RGB `D9B45B`, alineación 1 = abajo-izquierda, `\fad(400,400)`), no con `drawtext`: permite acentos, varias líneas y desvanecidos sin escapar nada.
+
+Los subtítulos de narración se generan repartiendo la duración real del audio de cada plano entre sus frases, proporcionalmente a la longitud en caracteres, con corte por puntuación (`(?<=[.!?…:;])\s+`), máximo 84 caracteres y plegado a dos líneas equilibradas.
+
+Los capítulos de YouTube salen de los títulos de `###` del guion, deduplicados y con el timecode real del montaje.
+
+---
+
+## 6. Cola de trabajos (`jobs.js`)
+
+Cola en memoria con `MAX_PARALLEL` (2 por defecto, tope 6). Las tareas rápidas —imágenes, voz— entran con `priority: true` y adelantan a los montajes.
+
+Cada tarea recibe un `ctx` con `log()`, `progress(0-100, msg)` e `isCancelled()`. Los cambios se publican en un `EventEmitter` que el endpoint `GET /api/events` retransmite como **SSE**; el navegador se suscribe con `EventSource` y refresca el episodio automáticamente cuando termina un trabajo suyo.
+
+Los lotes (`/batch`) **no abortan al primer fallo**: capturan el error de cada plano, lo registran en el log del trabajo y siguen con el siguiente. Un prompt rechazado no tira por tierra los otros 7 planos.
+
+---
+
+## 7. API HTTP
+
+Todas las respuestas: `{ok: true, data}` o `{ok: false, error}` con HTTP 400.
+
+| Método | Ruta | Qué hace |
+|---|---|---|
+| GET | `/api/health` | Node, ffmpeg, claves presentes |
+| GET·POST | `/api/settings` | Leer / guardar ajustes |
+| POST | `/api/keys` | Escribir una clave en `.env` |
+| POST | `/api/project/import` | Parsear el kit (no destructivo) |
+| GET | `/api/project` | Resumen con progreso por episodio |
+| GET | `/api/episode/:n` | Episodio completo + línea de tiempo |
+| POST | `/api/episode/:n/shot/:id` | Editar prompts, selección, `locked` |
+| POST | `/api/episode/:n/shot/:id/delete-asset` | Borrar una variante |
+| POST | `/api/episode/:n/shot/:id/images` | → job |
+| POST | `/api/episode/:n/shot/:id/video` | → job |
+| POST | `/api/episode/:n/shot/:id/voice` | → job |
+| POST | `/api/episode/:n/batch` | `{what:'images'\|'voice'\|'video', onlyMissing}` → job |
+| POST | `/api/episode/:n/music` | → job |
+| POST | `/api/episode/:n/render` | `{burnTitles, burnSubtitles}` → job |
+| POST | `/api/episode/:n/podcast` | → job |
+| POST | `/api/ai/improve-image-prompt` | Claude reescribe el prompt |
+| POST | `/api/ai/improve-video-prompt` | Claude escribe el prompt de animación |
+| POST | `/api/ai/youtube-meta` | Título, descripción y etiquetas (JSON estricto) |
+| GET | `/api/voices` | Catálogo de voces de ElevenLabs |
+| GET | `/api/jobs` · POST `/api/jobs/:id/cancel` | Cola |
+| GET | `/api/events` | **SSE** de progreso |
+| PUT | `/api/upload?ep&kind&shotId&name` | Subida de binario crudo |
+| GET | `/api/output` | Listado de entregas |
+
+**Sobre la subida:** se usa `express.raw` y el fichero va como cuerpo binario. Evita la dependencia `multer` y funciona igual desde el `<input type=file>` del navegador.
+
+---
+
+## 8. Seguridad y coste
+
+- El servidor escucha en **`127.0.0.1`**: no es accesible desde la red local.
+- Las claves viven en `.env`, incluido en `.gitignore` junto con `data/` y `output/`. La API nunca devuelve el valor de una clave, solo si está presente.
+- **No hay ninguna acción automática recurrente.** Nada se genera sin que el usuario pulse un botón; no hay cron, ni scans, ni reprocesado de históricos. Cada llamada a una API de pago es consecuencia directa de un clic.
+- Los lotes están acotados a los planos del episodio abierto (máximo 9), nunca a los 72 de la temporada.
+
+---
+
+## 9. Pruebas
+
+```bash
+npm run doctor      # ffmpeg, claves, parseo del guion, recuento por episodio
+node test-render.js 1
+```
+
+`test-render.js` fabrica imágenes y locuciones sintéticas con `ffmpeg` (proporcionales al número real de palabras de cada plano) y monta el episodio completo **sin llamar a ninguna API de pago**. Al terminar compara la duración prevista con la real y falla si el desfase supera 0,5 s. Es la prueba de regresión del motor de montaje.
+
+Resultado de referencia (EP01, 8 planos, 1013 palabras): 449,04 s previstos · 449,00 s reales · desfase −0,046 s.
+
+---
+
+## 10. Extensiones previstas
+
+| Quiero… | Dónde tocar |
+|---|---|
+| Añadir un proveedor | `providers/nuevo.js` + registro en `providers/index.js` |
+| Otro guion / otra serie | Ajustes → *Carpeta del guion*. El parser es genérico. |
+| Cambiar el look de los rótulos | `buildTitlesAss()` en `ffmpeg.js` |
+| Nuevos movimientos de cámara | `cameraMove()` y `kenBurnsFilter()` |
+| Transiciones con `xfade` | Sustituir el concat demuxer por un `filter_complex` encadenado |
+| Vertical / Shorts | Ajustes → Montaje: 1080×1920, y `aspect` `9:16` en Estilo |
+
+
+---
+
+## 11. El generador de guiones (`generator.js`)
+
+**El principio de diseño:** el generador escribe exactamente el formato de marcadores que el parser sabe leer. Por eso todo lo de aguas abajo —planos, imágenes, voz, montaje— funciona sin una línea de cambio, tanto si el guion lo escribió la IA como si lo escribió una persona.
+
+### 11.1 Las tres fases
+
+```
+1. CONDENSAR   solo si la fuente supera ~22.000 palabras
+               map: resumen denso por trozos de 55k caracteres
+               reduce: se concatenan los resúmenes
+2. ESCALETA    una llamada -> JSON con título, logline, biblia de estilo,
+               títulos SEO y N episodios con sus bloques
+3. GUIONES     una llamada por episodio -> markdown con marcadores
+```
+
+Un libro no se manda entero por dos razones: no cabe en la ventana y, aunque cupiera, salen guiones peores (el modelo se pierde). Trocear y resumir da mejor resultado y cuesta menos.
+
+### 11.2 Normalización defensiva
+
+Los modelos se desvían del formato: escriben `**[Voz]:**`, `[IMAGEN]`, `[Rotulo]`, o envuelven todo en un bloque de código. `normalizeScript()` repara los desvíos conocidos con expresiones regulares antes de escribir el fichero, y garantiza que la cabecera `# EPISODIO n — ` existe y lleva guion largo. Sin esto, un episodio de cada tres se perdería.
+
+### 11.3 Derivados
+
+El guion de podcast **no se genera aparte**: se deriva del de vídeo (misma narración, sin `[IMAGEN IA]`, y los `[RÓTULO]` pasan a `[DECIR FECHA]` porque en audio las fechas se dicen). Los documentos 03 y 04 se extraen del propio guion. Una sola llamada por episodio produce los cinco ficheros.
+
+---
+
+## 12. Extracción de texto (`extract.js`)
+
+Sin dependencias: solo `zlib`.
+
+| Formato | Cómo |
+|---|---|
+| TXT · MD · RTF | Lectura directa (el RTF se limpia con regex) |
+| HTML · XHTML | `stripMarkup()` |
+| **DOCX** | Es un ZIP → `word/document.xml` → `stripMarkup()` |
+| **EPUB** | Es un ZIP → `META-INF/container.xml` → OPF → **spine** (orden real de capítulos) |
+| **PDF** | **No se parsea.** Se manda al modelo como documento adjunto |
+
+**El lector ZIP** (`readZip`) recorre el directorio central, soporta los métodos 0 (almacenado) y 8 (deflate) —los únicos que usan DOCX y EPUB— y **normaliza `\` a `/`** en los nombres de entrada, porque algunas herramientas de Windows (`Compress-Archive`, entre otras) escriben separadores no estándar.
+
+**Sobre el PDF:** un extractor casero de PDF es frágil (streams comprimidos, codificaciones de fuente, texto en columnas). Gemini y Claude lo leen nativamente y con mucha mejor calidad, así que el PDF viaja como `inline_data` / `document` en la propia llamada. OpenAI no lo admite por esta vía y devuelve un mensaje que lo explica.
+
+---
+
+## 13. Clonado de voz (`voices.js`)
+
+1. El navegador graba con `MediaRecorder` (webm/opus), con `echoCancellation`, `noiseSuppression` y `autoGainControl` **desactivados**: esos filtros mejoran una videollamada pero estropean una muestra para clonar.
+2. El servidor normaliza cada muestra con ffmpeg: `highpass=f=70` (quita retumbe), `afftdn` (reducción de ruido) y `dynaudnorm` (nivel constante), a WAV mono 44,1 kHz.
+3. `POST /v1/voices/add` de ElevenLabs con **multipart construido a mano** (`buildMultipart`), para no arrastrar una dependencia por una sola llamada.
+4. La voz creada se guarda en `data/voz/muestras.json` y se selecciona automáticamente como narrador.
+
+Los cinco párrafos de lectura cubren registros distintos a propósito —enunciado largo, interrogación, enumeración de cifras, tensión dramática y cierre cálido—: la variedad prosódica de la muestra pesa más en la calidad del clon que la duración total.
+
+---
+
+## 14. Multi-proyecto
+
+```
+data/
+  settings.json
+  current.txt              slug del proyecto activo
+  voz/                     muestras de voz (compartidas entre proyectos)
+  fuentes/                 ficheros de origen subidos
+  projects/<slug>/
+    guion/                 los .md generados
+    project.json           estado
+    assets/epNN/           images · videos · voice · music · build
+output/<slug>/             entregas
+```
+
+El proyecto activo se resuelve en `projectRoot()`. El `data/project.json` de las primeras versiones se sigue leyendo como «proyecto inicial» para no romper instalaciones existentes.
+
+---
+
+## 15. Empaquetado a .exe
+
+`npm run build` (`build.js`) produce `dist/GeneradorContenido/` con el ejecutable, `bin/` (ffmpeg + ffprobe), `docs/`, `.env.example` y un `LEEME.txt`.
+
+Se usa **@yao-pkg/pkg** (el fork mantenido de `pkg`), destino `node22-win-x64`.
+
+Tres detalles que hay que respetar:
+
+1. **Rutas.** Con `process.pkg` activo, `__dirname` apunta al sistema de ficheros virtual del ejecutable. `config.js` distingue `ROOT` (carpeta del `.exe`, donde viven `.env`, `data/` y `output/`) de `BUNDLE_ROOT` (dentro del ejecutable, donde viven `public/` y `docs/`).
+2. **Estáticos.** `express.static` no sirve de forma fiable desde el FS virtual de pkg. `serveBundled()` lee con `fs.readFileSync`, que sí está parcheado, y bloquea el salto de directorio. `/assets` y `/output` siguen con `express.static` porque son ficheros reales y el vídeo necesita peticiones por rango.
+3. **ffmpeg.** No hay `node_modules` en el ejecutable. `locateBinary()` busca por orden: variable de entorno → `bin/` junto al `.exe` → `node_modules` → `PATH`.
+
+`pkg` se invoca con `process.execPath` sobre `lib-es5/bin.js`, **no** con el shim `.cmd`: con `shell:true` una ruta con espacios se parte y el comando falla.
+
+---
+
+## 16. Cambios de API absorbidos
+
+Los proveedores mueven el suelo con frecuencia. El programa está preparado:
+
+| Qué pasó | Cómo se absorbe |
+|---|---|
+| Imagen 4 retiró `negativePrompt` | `callPredictTolerant()` detecta el 400, quita el parámetro citado y reintenta |
+| `imagen-4.0-*` dejó de servirse a cuentas nuevas | Migración automática de ajustes (`DEAD_MODELS`) a `gemini-3-pro-image` |
+| 429 por falta de facturación | `isHardQuota()` no reintenta y `explain()` da la instrucción concreta |
+| Freepik reorganiza endpoints | Las rutas son campos de texto en Ajustes |
+| Google renombra Veo / TTS | Los modelos son campos de texto en Ajustes |
+
+---
+
+## 17. Lectura de páginas web (`web-read.js`)
+
+Convierte una URL en Markdown limpio **y en un catálogo de fotos reales**. Sin dependencias: extractor propio, al estilo del modo lectura de un navegador.
+
+### 17.1 Texto
+
+`bloquePrincipal()` prueba primero las etiquetas semánticas (`<article>`, `<main>`, `role=main`). Si no las hay, puntúa cada `<div>`/`<section>` por densidad de texto en párrafos y penaliza los que se llaman `menu`, `sidebar`, `footer`, `cookie`… `esProsa()` descarta después las líneas que no son prosa (celdas de fichas técnicas, listas de navegación).
+
+`datosEstructurados()` lee el JSON-LD: si la tienda publica el producto ahí, es la mejor fuente —precio, marca, disponibilidad, valoraciones— sin adivinar nada.
+
+### 17.2 Fotos
+
+`extraerImagenes(html, baseUrl, contenidoHtml)` devuelve candidatas ordenadas por `peso`:
+
+| Origen | Peso |
+|---|---|
+| `og:image` | 100 |
+| JSON-LD (`image` del producto/artículo) | 95 |
+| `twitter:image` | 90 |
+| `<img>` dentro del contenido | 50 |
+| `background-image` en el estilo | 30 |
+
+Filtros: `IMG_BASURA` (sprite, icon, logo, avatar, badge, pixel, tracking, visa, gravatar, favicon…) sobre la URL y sobre el `alt`; descarte por `width`/`height` declarados (<300×200); resolución de carga diferida vía `data-src`, `data-srcset`, `srcset`, `data-lazy-src`, `data-original`.
+
+`descargarImagenes()`:
+
+- **Pide la versión grande.** `versionGrande()` reescribe `/250px-` → `/1024px-` (patrón Wikimedia) y `nombre-800x600.jpg` → `nombre.jpg` (patrón WordPress). Una miniatura de 250 px no aguanta el zoom del Ken Burns en 1080p.
+- **No hace ráfagas.** 350 ms entre peticiones y reintento con `Retry-After` en 429/503. Sin esto, Wikimedia devolvía 429 a partir de la quinta imagen y se perdían 19 de 22.
+- Descarta lo que no es `image/*`, los SVG (casi siempre iconos), lo que pesa menos de 15 KB y lo que pasa de 25 MB.
+
+### 17.3 Visión: que la IA mire las fotos
+
+`describirImagenes()` pasa cada foto descargada por la capacidad `vision` y pide un JSON `{vista, tipo, sirve}`. Tres en paralelo.
+
+**Por qué existe:** el `alt` de una foto suele estar vacío. En la página de la penicilina de Wikipedia lo estaba en las **22 candidatas**. Sin visión, el guionista recibiría un catálogo de líneas en blanco y elegiría al azar.
+
+Con visión, el catálogo que se le enseña al modelo dice *«placa de Petri con colonia de moho verde y halo transparente»*, y las reglas del guion le piden explícitamente que **la narración de cada plano hable de lo que hay en esa foto**.
+
+`sirve: false` descarta lo que la vista reconoce como logo, banner o anuncio: basura que el filtro por nombre de fichero no pilla.
+
+Tres decisiones defensivas, todas por fallos reales:
+
+1. **`maxTokens: 1500`, no 400.** Los modelos que razonan gastan parte del presupuesto pensando; con 400 la respuesta llegaba cortada a mitad de frase y `JSON.parse` reventaba en las tres imágenes.
+2. **`leerRespuesta()` rescata lo que haya**: quita el vallado ```` ```json ````, recorta entre la primera `{` y la última `}`, y si el JSON viene truncado saca el campo `"vista"` con una regex. Si el modelo contesta en prosa, esa prosa ya describe la foto y se usa tal cual.
+3. **Un fallo de visión nunca tira la imagen.** Se queda con el `alt` y sigue. Sin proveedor de visión configurado (`providers.disponible('vision')`), la función devuelve las fotos intactas y no se llama a nadie.
+
+### 17.4 Del catálogo al plano
+
+1. `routes.js` (`/projects/create`, rama `url`) junta las candidatas de todas las páginas, deduplica por URL y ordena por `peso`.
+2. Dentro del **trabajo** (no en el handler HTTP: tarda) descarga hasta 14 y las describe.
+3. `brief.imagenesWeb` = `[{alt, vista, tipo, url}]`. `scriptRules()` cambia el marcador a `[IMAGEN WEB]` e imprime el catálogo numerado con las descripciones.
+4. Tras `importFromSource()`, `colocarFotosWeb()` traduce cada `webImageIndex` a un fichero real, lo guarda con `project.saveAsset(ep, 'images', …)` y rellena `selectedImage`, `imagePrompt` (lo que se ve) y `webImageOrigen`.
+5. Un plano cuyo número esté fuera de rango coge la siguiente foto sin usar, antes que quedarse en blanco.
+
+**Prueba real** (Wikipedia · penicilina · formato «vídeo corto vertical», 21 s): 22 candidatas → 14 descargadas → 8 planos, de los que **7 usan foto real**. El octavo es `[IMAGEN IA]` porque el guion menciona el melón podrido del que salió la cepa buena y en la página no hay ninguna foto de eso: exactamente el respaldo previsto.
+
+---
+
+## 18. Duración real vs duración pedida
+
+Un vídeo de 21 s salía de **30,8 s**. El cálculo de palabras era una regla de tres con las palabras por minuto y **no descontaba el silencio de cada corte**: ocho planos con los márgenes de documental (0,35 + 0,65 s) son 8 segundos de silencio, casi la mitad del vídeo.
+
+Dos cambios:
+
+- **`plataformas.MARGENES`** ata el aire al ritmo del formato. En `corto`: `padStart 0,10`, `padEnd 0,22`, `minShotDuration 1,2`, `transitionDuration 0,18`. Los cortes van secos, que además es el lenguaje del formato. Se aplican solos al crear el proyecto, junto con la orientación.
+- **`palabrasPara()`** descuenta `planosPara(segundos, ritmo) × (padStart + padEnd)` antes de convertir a palabras, con un suelo del 50 % del tiempo para que nunca se quede sin narración.
+
+| Pedido | Ritmo | Planos | Palabras | Duración estimada |
+|---|---|---|---|---|
+| 15 s | corto | 5 | 39 | 15,0 s |
+| 21 s | corto | 7 | 55 | 21,1 s |
+| 30 s | corto | 10 | 78 | 29,9 s |
+| 600 s | normal | 24 | 1455 | 600,0 s |
+| 900 s | documental | 26 | 2039 | 899,9 s |
+
+Medido en el ejecutable: el mismo TikTok de 21 s pasó de **30,8 s a 24,3 s** (1080×1920). Sigue 3 s largo porque el modelo escribió 62 palabras en vez de 55 y la voz de Gemini va algo por debajo de 175 ppm, pero entra en el rango bueno de las cuatro redes cortas.
+
+---
+
+## 19. Que el video dure lo que se ha pedido
+
+Dos fallos distintos, uno encima del otro. El sintoma que se veia era el mismo: pedir un TikTok y recibir un video de cinco minutos.
+
+### 19.1 La interfaz mandaba siempre 600 segundos
+
+`aplicarFormato()` rellenaba `cEpisodes` y un campo oculto `cMinutes` con `salida.minutes`. **Ningun formato define `minutes`** —todos definen `segundos`—, asi que `s.minutes || 10` valia siempre 10. Y `pintarDuraciones()` estaba definida pero **no se llamaba desde ningun sitio**: el `<select id="cDuracion">` se quedaba vacio, `Number('')` daba 0, y el envio caia al respaldo `cMinutes * 60` = **600 segundos, elijas lo que elijas**.
+
+Se corrigio asi:
+
+- `aplicarFormato()` llama a `pintarDuraciones(formato)`, que repinta el desplegable con la franja del formato y deja marcada su duracion propia.
+- El campo oculto `cMinutes` **se ha eliminado**. La duracion sale solo del desplegable.
+- `FRANJAS` limita lo que se ofrece: `corto` 15-300 s, `normal` 90-1800 s, `documental` 300-3600 s. No es cosmetica: si en "video corto vertical" se puede elegir 20 minutos, alguien lo elige.
+- Por encima de `TOPE_REDES` (60 s) en un formato corto, la nota se pone en color de aviso y explica el rango que rinde.
+
+> **Leccion:** esto se me escapo porque probe la API (`POST /api/projects/create` con `segundos: 21`) y no el formulario. La API funcionaba perfectamente. El fallo estaba entre el formulario y la API. Las pruebas de la interfaz (`test-ui-duracion.js`, Playwright sobre Chrome del sistema, interceptando `**/api/projects/create` para leer el cuerpo sin gastar API) recorren los 9 formatos y comprueban duracion por defecto, opciones ofrecidas, el aviso y el cuerpo que se envia.
+
+### 19.2 El modelo se pasa del presupuesto de palabras
+
+Arreglado lo anterior, un TikTok de 21 s salia de **32,7 s**: el modelo habia escrito **112 palabras** cuando el presupuesto era 55. Decirle "ni una mas" en el prompt no sirve — los modelos cuentan mal.
+
+`ajustarDuracion()` lo comprueba de forma determinista despues de `normalizeScript()`:
+
+1. `palabrasHabladas()` cuenta **solo las lineas `[VOZ]`**, que es lo unico que se locuta. Los prompts de imagen en ingles y los rotulos no suenan y no deben contar.
+2. Si se pasa del margen (8 % en formatos cortos, 15 % en el resto), se hace **una** llamada de recorte diciendo el numero exacto de palabras que sobran, con la orden de mantener todos los marcadores y quitar palabras, no ideas.
+3. Se reintenta como mucho una vez mas.
+4. **Salvaguarda:** si el recorte se deja planos por el camino o vuelve vacio, se descarta y se queda el guion original. Antes un video largo que uno roto.
+
+Medido de punta a punta por la interfaz del ejecutable, formato `redes` a 21 s:
+
+| | Palabras habladas | Video final |
+|---|---|---|
+| Antes (fallo de la interfaz) | — | ~5 min |
+| Solo con la interfaz corregida | 112 | 32,7 s |
+| Con el recorte | **54** | **18,0 s** (1080×1920) |
+
+---
+
+## 20. Por que los textos salian en telegrama
+
+Sintoma real, subtitulos de un video de producto de 21 s:
+
+```
+Mi hijo se cayo de la litera.      Las camas altas dan miedo.
+A ras de suelo, sin ayuda.         Anade patas y crece con el.
+No parece mueble de nino.          Quedan pocas unidades disponibles.
+```
+
+Siete frases sueltas, sin ninguna relacion entre ellas. **No era culpa del modelo: era del reparto.**
+
+### 20.1 La causa: 7,9 palabras por plano
+
+`planosPara(21, 'corto')` daba un plano cada 3 segundos = **7 planos**, y el presupuesto era de 55 palabras. Eso son **7,9 palabras por plano**. Como cada plano lleva su propio `[VOZ]`, el modelo no tiene sitio para una frase completa: solo le cabe un fragmento. Escribia exactamente lo unico que se podia escribir.
+
+Cambiado a un plano cada 4,5 s (`Math.max(3, Math.min(9, segundos / 4.5))`):
+
+| Duracion | Planos antes | Planos ahora | Palabras/plano antes | Ahora |
+|---|---|---|---|---|
+| 15 s | 5 | 3 | 7,8 | **13,7** |
+| 21 s | 7 | 5 | 7,9 | **11,4** |
+| 30 s | 10 | 7 | 7,8 | **11,6** |
+| 45 s | 12 | 9 | 10,0 | **13,7** |
+
+El corte sigue siendo rapido —cada 4,5 s en pantalla es ritmo de red social—, pero ahora cabe una frase de verdad.
+
+### 20.2 Las reglas empujaban al mismo sitio
+
+Decian literalmente *"Frases de una linea. Sujeto, verbo y al grano"*, que es una receta para el telegrama. Sustituido por reglas que exigen lo contrario:
+
+- El guion es **un texto seguido**, no una lista: cada frase encadena con la anterior y la frase de un plano puede terminar en el siguiente.
+- Se incluye el **ejemplo real del fallo** como contraejemplo ("ASI NO") junto a la version buena ("ASI SI"). Los modelos corrigen mucho mejor con un contraejemplo concreto que con una instruccion abstracta.
+- Prohibido el relleno ("en un mundo donde...", "todos sabemos que...").
+- Concreto antes que generico: *"aguanta 200 kilos"* dice algo, *"gran calidad"* no.
+
+### 20.3 Y algo mas grave: se inventaba datos
+
+En ese guion aparecia **"Quedan pocas unidades disponibles"** y **"Reservala antes de que se agote"**. Esos datos **no estaban en el material de origen**: se los invento el modelo. No es un problema de estilo, es una afirmacion comercial falsa, y la urgencia inventada es publicidad enganosa.
+
+Regla nueva, en todos los formatos:
+
+> NO TE INVENTES NADA. Ni precios, ni descuentos, ni unidades que quedan, ni plazos, ni garantias, ni valoraciones, ni premios, ni cifras. Si el dato no esta en el material de origen, NO se dice.
+
+### 20.4 El recorte tambien empujaba al telegrama
+
+`ajustarDuracion()` (§19.2) pedia *"quita palabras, frases mas secas"*, que sobre un texto ya corto lo acaba de romper. Ahora pide **quitar ideas enteras, no palabras sueltas** —mejor tres cosas bien contadas que siete a medias— y comprueba explicitamente que el resultado siga sonando a alguien contando algo.
+
+---
+
+## 21. Formato del episodio en el momento de montar
+
+La orientacion estaba solo en *Ajustes > Montaje*, como valor global. Para sacar un episodio en vertical habia que ir a Ajustes, cambiarlo, volver, montar y deshacerlo.
+
+Ahora hay un desplegable **Formato del episodio** junto al boton *MONTAR EPISODIO*: 16:9 horizontal, 9:16 vertical, 1:1 cuadrado, los dos y los tres. En blanco usa el de Ajustes, que es el comportamiento de siempre.
+
+- `studio.renderEpisode()` ya aceptaba `options.orientation`; solo faltaba la interfaz.
+- La ruta **valida** el valor contra una lista blanca. `ff.formatosDe()` cae a horizontal ante cualquier cosa desconocida, y montar veinte minutos en la orientacion equivocada sin avisar es peor que fallar.
+- La orientacion va en la etiqueta del trabajo (`Montaje EP1 (vertical)`): con varios montajes del mismo episodio en la cola, si no se distinguen no sirve de nada.
+
+---
+
+## 22. La orientacion era GLOBAL: un proyecto reconfiguraba a los demas
+
+El sintoma: en una serie documental, las imagenes eran 16:9, los clips 16:9, y el MP4 salia vertical con la imagen encajada en el centro entre barras borrosas.
+
+### 22.1 La prueba
+
+Dimensiones reales de los MP4 entregados, ordenados por hora:
+
+| Cuando | Que se monto | Salio |
+|---|---|---|
+| 30/07 08:29–10:04 | penicilina, cielo azul, flamencos, camas | 1080×1920 **vertical** |
+| 30/07 **11:37–12:04** | **documental EP02, EP03, EP04** | 1080×1080 **cuadrado** |
+| 30/07 12:43 | carburo | 1920×1080 horizontal |
+| 31/07 11:41 | documental EP01 | 1920×1080 horizontal |
+
+La orientacion seguia **la hora, no el proyecto**. Tres episodios del mismo documental salieron cuadrados porque justo antes se habia creado un proyecto de podcast (cuya `salida.orientation` es `cuadrado`).
+
+### 22.2 La causa
+
+En `POST /projects/create` habia esto:
+
+```js
+config.saveSettings({ render: { orientation: salidaFormato.orientation, ... }, style: { aspect: ... } });
+```
+
+`settings.json` es **uno solo para todo el programa**. Cada proyecto que se creaba reescribia la orientacion, el aspecto de las imagenes y los margenes de ritmo para TODOS los demas. Crear un TikTok dejaba en vertical el documental que tenias a medias, y quien mandaba siempre era el ultimo proyecto creado.
+
+Peor todavia: como las imagenes ya se habian generado antes en 16:9, al montar sobre un lienzo 9:16 entraba `decideFit()` y las metia con fondo borroso. Todo "funcionaba"; el resultado era inservible.
+
+### 22.3 La correccion
+
+La configuracion de salida es **del proyecto**, no del programa:
+
+- `project.json` guarda `salida: {orientation, aspect, ritmo, burnSubtitles, formato}`, escrita al crear el proyecto y conservada al reimportar.
+- `studio.getSettings()` (interno) devuelve los ajustes globales **con la salida del proyecto superpuesta**, solo en los campos que son suyos. Todo `studio.js` ya lo usaba por ese nombre, asi que el cambio es de una sola funcion.
+- `POST /projects/create` **ya no escribe ajustes globales**.
+- Prioridad al montar: `options.orientation` (selector del episodio) → `project.salida.orientation` → `settings.render.orientation`.
+- Los proyectos anteriores no tienen `salida`: caen a la global y se comportan como siempre.
+- `project.summary()` expone `salida`, y el selector del episodio muestra el formato real de la serie —`(el de esta serie: horizontal 16:9)`—. Que no se viera en ninguna parte es lo que permitio que tres episodios salieran cuadrados sin que nadie lo notara hasta abrir el MP4.
+
+Comprobado con `test-salida-proyecto.js`, que trabaja sobre una carpeta de datos aparte y **no gasta ninguna llamada de IA**: crea un documental, crea un TikTok despues, vuelve al documental y verifica que conserva orientacion, aspecto y ritmo; que los ajustes globales quedan intactos; y que un proyecto sin `salida` sigue usando la global.
+
+---
+
+## 23. Encaje: cuando recortar y cuando rellenar
+
+Despues de arreglar §22 seguia saliendo mal, y por otro motivo: **los clips de video estaban generados en vertical** aunque el lienzo ya era 16:9. En el montaje entraban con fondo borroso a los lados, ocupando un tercio de la pantalla.
+
+### 23.1 Por que los clips salieron verticales
+
+`generateShotVideo()` pide el clip con `settings.style.aspect`. Y **la mayoria de los formatos no declara `aspect`**: solo lo hacen los de redes (`redes`, `producto`). Un documental solo declara `orientation: 'horizontal'`. Asi que la proporcion caia a la global, que estaba contaminada en 9:16 por §22.
+
+Corregido en `studio.getSettings()`: si la salida del proyecto no trae `aspect`, **se deriva de la orientacion**.
+
+| `salida.orientation` | Se piden imagenes y clips en |
+|---|---|
+| `horizontal` | 16:9 |
+| `vertical` | 9:16 |
+| `cuadrado` | 1:1 |
+| `both` / `todos` | 16:9 (el principal; los otros se sacan encajando) |
+
+Comprobado con la proporcion global puesta a 9:16 **a proposito**: los cuatro tipos de proyecto piden la suya y ninguno hace caso de la global.
+
+### 23.2 `auto` era simetrico y no debia serlo
+
+`decideFit()` devolvia `blur` para cualquier diferencia mayor del 12%. Eso trata igual dos casos que no se parecen en nada:
+
+- **Vertical dentro de horizontal** → rellenando, el contenido queda en una franja central que ocupa **un tercio** de la pantalla y los dos lados son fondo borroso. Se ve pobre y se desperdicia el video. **Ahora recorta.**
+- **Horizontal dentro de vertical** → recortando, de un 16:9 solo sobrevive el **32% del ancho**, lo que parte por la mitad casi cualquier encuadre. Ademas en redes el fondo desenfocado es el lenguaje normal del formato. **Se sigue rellenando.**
+
+La perdida es la misma en ambos sentidos (32% de lo que habia); lo que cambia es que en un caso el recorte da un resultado utilizable y en el otro no. Por eso la regla es asimetrica a proposito.
+
+Tambien se recorta cuando fuente y destino tienen **la misma orientacion** y la diferencia es menor del 35% (4:3 en 16:9, por ejemplo): recortar quita poco y llena la pantalla, mientras que el fondo borroso ahi canta mucho.
+
+| Fuente | Lienzo | Antes | Ahora |
+|---|---|---|---|
+| 9:16 | 16:9 | blur | **cover** |
+| 16:9 | 9:16 | blur | blur |
+| 4:3 | 16:9 | blur | **cover** |
+| 16:9 | 16:9 | cover | cover |
+| 9:16 | 1:1 | blur | blur |
+
+### 23.3 Bonus: la pantalla de Ajustes prometia algo que el codigo no cumplia
+
+El texto decia *"Las capturas de pantalla nunca se recortan"*, pero la comprobacion de `kind === 'screenshot'` estaba **despues** de la preferencia manual:
+
+```js
+if (preferido && preferido !== 'auto') { return preferido; }   // <- salia por aqui
+if (kind === 'screenshot') { ... }                             // <- no llegaba nunca
+```
+
+Poner "Llenar recortando" en Ajustes recortaba tambien las capturas, que es exactamente lo que no puede pasar en un video de ayuda: se pierde parte de la interfaz que se esta explicando. La proteccion va ahora la primera.
+
+---
+
+## 24. Sistema multiidioma (`idiomas.js`)
+
+### 24.1 Por que el idioma de Ajustes no hacia nada
+
+Habia **dos cosas distintas que no se hablaban**:
+
+- En *Crear* un campo de TEXTO LIBRE (`espanol de Espana`) que iba a `brief.language` y era lo unico que miraba el generador.
+- En *Ajustes* unos desplegables con CODIGOS (`es`, `en`) en `settings.languages`, que solo usaban el doblaje y los subtitulos.
+
+Cambiabas el idioma en Ajustes, el generador seguia leyendo el campo de texto y todo salia en castellano. No era un fallo de guardado: es que apuntaban a sitios distintos.
+
+Ahora manda **un codigo**: `brief.idiomaPrincipal`. De ahi se saca el texto que ve el modelo (`translate.idioma(code).prompt`). El campo de texto libre ha desaparecido.
+
+### 24.2 Los idiomas son del PROYECTO
+
+Misma leccion que con la orientacion (§22): en `settings.json` habrian sido globales y el ultimo proyecto creado le habria cambiado el idioma a los demas. Viven en `project.json`:
+
+```jsonc
+"idiomas": {
+  "principal": "es",            // en el que ESCRIBE la IA
+  "adicionales": ["en", "fr"],  // a los que se traduce
+  "conVoz": ["es"],             // en cuales se locuta (cuesta)
+  "conVideo": ["es"],           // en cuales se genera video (lo mas caro)
+  "conSubtitulos": ["es","en","fr"],
+  "viendo": "es"                // lo que se esta editando ahora
+}
+```
+
+**Prioridad**, que es lo que pidio el usuario y coincide con el coste real:
+
+| | Se hace en | Motivo |
+|---|---|---|
+| TEXTO | todos los idiomas, al crear | traducir es barato |
+| IMAGEN | se comparte | la imagen no habla |
+| VOZ | solo los marcados | cuesta por caracter |
+| VIDEO | solo los marcados | lo mas caro con diferencia |
+
+### 24.3 Donde vive cada traduccion
+
+El idioma **principal NO se duplica**: sigue en los campos de siempre (`shot.narration`, `shot.titles`, `shot.voiceFile`). Los demas van en `shot.i18n[codigo]`. Asi un proyecto de un solo idioma queda byte a byte como antes y no hay migracion que hacer.
+
+`versionPlano(shot, lang, principal)` resuelve cual toca. Es la unica funcion que sabe de esa asimetria; el resto del programa pide "la version en X" y no se entera.
+
+### 24.4 La duracion cambia con el idioma
+
+`buildTimeline(episode, lang)` calcula la linea de tiempo **por idioma**, porque la duracion de cada plano la marca su locucion y una frase no dura lo mismo en espanol que en aleman. El mismo episodio puede durar 10 s en un idioma y 15 en otro; comprobado en la prueba en frio.
+
+El MP4 lleva el codigo en el nombre salvo el principal: `EP01_TITULO.mp4`, `EP01_TITULO.en.mp4`.
+
+---
+
+## 25. Lo demas que se ha anadido
+
+### 25.1 Imagen de partida ("usar como base")
+
+`generateShotImages({ base, instruccion })`. `base` puede ser `'seleccionada'` (la imagen que ya tiene el plano) o la ruta de cualquier material del proyecto, incluida una que subas en ese momento.
+
+Con imagen de partida el prompt **cambia de naturaleza**: ya no describe una imagen nueva, es la instruccion de que hacerle a la que hay. Sin instruccion se asume "el mismo plano con el estilo de la serie".
+
+En el proveedor de Gemini la imagen va **primero** en las partes del mensaje y el texto detras: asi el modelo la trata como material y el texto como orden. Los modelos de la familia `imagen-*` son de texto a imagen y no la mirarian, asi que con `base` se fuerza un modelo `gemini-*`.
+
+### 25.2 "Mejorar con IA" en todo
+
+`studio.mejorarConIA({ campo, usarActual })` cubre narracion, rotulos, prompt de imagen, prompt de video, escena y titulo. Un solo camino con una receta por campo (`MEJORAS`), en vez de una funcion por campo que se irian separando con el tiempo.
+
+`usarActual: false` es "propon otra cosa": se le da el contexto del plano pero **no** el texto actual, para que no se limite a parafrasear. La propuesta se ensena antes de aplicarla — la IA acierta a menudo, pero perder un texto bueno por un boton es muy molesto.
+
+### 25.3 Ampliar y rehacer episodios
+
+- `ampliarEpisodio()` escribe planos NUEVOS al final. Se le pasa lo que ya hay para que no repita y enlace. Se reutiliza el parser del kit, asi que no hay dos gramaticas.
+- `regenerarEpisodio()` rehace imagenes, voz y montaje de una pasada. **Respeta los planos fijados** (`locked`) por defecto: es donde el usuario ya decidio algo a mano.
+
+### 25.4 Marca de agua / logotipo
+
+Se compone en el mux final con `filter_complex` (no `-vf`: hay que mezclar dos flujos de video). El logo se escala a un **porcentaje del ancho**, asi que el mismo PNG vale para 16:9 y para 9:16.
+
+La marca del EPISODIO manda sobre la del PROYECTO, para poder poner un patrocinador distinto en un episodio suelto. Si el fichero ya no existe se avisa y se monta sin el; si el filtro falla, el rescate parte de cero (el `-map [v]` del filtro roto no sirve).
+
+### 25.5 Reiniciar el programa
+
+En la version de escritorio **el servidor corre dentro del proceso de Electron**, asi que `process.exit()` cerraria el programa y no lo volveria a abrir. El boton usa `app.relaunch()` por IPC. En modo navegador si sale del proceso y sondea `/api/health` hasta que vuelve a responder, en vez de esperar un tiempo fijo.
+
+Hay tambien un **Recargar proyectos** que solo vacia el cache en memoria: para cuando se copian proyectos a mano en la carpeta de datos.
+
+### 25.6 Podcast
+
+- Con **"generar siempre el podcast"** marcado, la version sonora se **reescribe con IA** en vez de derivarse quitando las lineas de imagen. Un guion de video sin sus imagenes deja frases que no se entienden ("aqui vemos...") y pierde los datos que iban en rotulos.
+- `POST /episode/:n/podcast/desde-texto` convierte un documento subido —o texto pegado— en guion de podcast: frases mas cortas, siglas deletreadas, cifras escritas como se dicen, respetando el contenido.
+
+### 25.7 Formatos
+
+De 9 a **29**. Los nuevos: entrevista, noticia, resumen de libro, caso de estudio, receta, viaje, cuento infantil, corporativo, anuncio, testimonio, preguntas frecuentes, comparativa, historia personal, lista/top N, explicativo, meditacion, audiolibro, mini documental, trailer y resumen periodico. Cada uno con su `salida` para que la interfaz se autoconfigure.
+
+---
+
+## 26. Acotaciones de dialogo (`acotaciones.js`)
+
+**El sintoma.** En los guiones de dialogo aparece `(Rie)`, `[suspira]`, `*baja la voz*`. Eso llegaba
+tal cual a ElevenLabs y el locutor lo LEIA: se oia "parentesis rie".
+
+**Por que.** El modelo por defecto (`eleven_multilingual_v2`) no entiende etiquetas de audio; para el
+son texto normal. Las etiquetas (`[laughs]`, `[sighs]`) solo las actuan los modelos `*_v3`.
+
+**La solucion.** Un modulo que separa lo que se DICE de lo que se HACE, y dos caminos segun el modelo:
+
+| Modelo | Camino |
+|---|---|
+| `*_v3` | La acotacion se traduce a su etiqueta de audio y se antepone a la linea. El modelo la actua. |
+| resto | Se QUITA del texto y se convierte en un delta sobre `voice_settings` de esa linea. |
+
+Detalles que importan:
+
+- **Tres formas** aceptadas: `(...)`, `[...]`, `*...*`. Cada IA que escribe guiones usa la suya.
+- **Limite de 60 caracteres.** Un parentesis largo casi nunca es una acotacion: es texto del guion
+  que hay que locutar (`Roma cayo en 476 (segun los manuales)`). Cortar por longitud + catalogo
+  cerrado de senales evita comerse frases enteras.
+- Los deltas de tono se **acumulan y se recortan** al rango valido. `speed` se limita a 0.7–1.2
+  porque fuera de ahi ElevenLabs devuelve error de validacion.
+- Una linea que es SOLO una acotacion se queda sin texto. Mandar cadena vacia a la API es un 400:
+  se devuelve un MP3 de silencio del largo del gesto, generado con ffmpeg en memoria.
+- `acotaciones.palabras()` sustituye al conteo crudo en `palabrasHabladas()`: una acotacion no se
+  locuta, luego no ocupa tiempo, luego no puede contar para el presupuesto de palabras.
+
+## 27. Cache de voz global (`cachevoz.js`)
+
+**El sintoma.** Locutar el episodio para el VIDEO y despues exportar el PODCAST cobraba dos veces
+exactamente el mismo texto con las mismas voces.
+
+**Por que.** Cada camino guardaba su audio en su carpeta y con su nombre. Ninguno veia el del otro.
+Habia ocho sitios distintos que locutaban y cada uno cacheaba a su manera (o no cacheaba).
+
+**La solucion.** Una cache en el PROYECTO, enganchada en `providers.call('voice', ...)`, que es el
+unico punto por el que pasan todas las locuciones. Poner el control en cada ruta era justo lo que
+fallaba: siempre quedaba una sin enganchar.
+
+La firma es `sha1(texto + voz + proveedor + modelo + idioma + ajustes redondeados)`.
+
+- Los **ajustes se redondean a 2 decimales** antes de firmar. Sin eso, `0.5` y `0.5000000001`
+  (que salen de sumar los deltas de las acotaciones) darian firmas distintas y no acertaria nunca.
+- `previo` / `siguiente` **NO entran en la firma** a proposito: cambian la entonacion un pelo, pero
+  incluirlos significaria que corregir una coma en el bloque 3 invalida tambien el 2 y el 4.
+- Limpieza por **fecha de ultimo uso**, no de creacion: la sintonia que suena en veinte episodios
+  tiene que sobrevivir aunque se grabara el primer dia.
+- Si algo falla (sin proyecto abierto, sin permisos), se locuta y ya esta. La cache es un extra,
+  nunca un requisito.
+
+Se ve y se vacia desde la barra de Episodios (`GET /api/voz/cache`, `POST /api/voz/cache/vaciar`).
+
+## 28. Traducir: el JSON que llegaba cortado
+
+**El sintoma.** `La IA no devolvio un JSON valido al traducir. Empieza por: {`.
+
+**Por que.** `translateMany` mandaba **12 bloques FIJOS** por llamada, contando bloques y no
+contenido, con `maxTokens: 8000` fijo. En un documental un bloque son 30 palabras y no pasa nada;
+en un podcast conversacional un bloque son 500, asi que doce bloques eran ~6000 palabras de entrada
+y otras tantas de salida. El modelo cortaba la respuesta a mitad, el JSON llegaba **empezado pero
+sin cerrar** —de ahi el "Empieza por: {"— y `JSON.parse` lo rechazaba entero, perdiendo tambien las
+traducciones que SI estaban completas.
+
+**Tres arreglos, en este orden:**
+
+1. `repartirEnTandas()` mide en **palabras** (tope 900) ademas de en bloques (tope 12). Manda el
+   limite que se alcance antes. Un bloque que por si solo pase del tope va en su propia tanda:
+   partirlo descuadraria la correspondencia uno a uno.
+2. `maxTokens` se calcula sobre la entrada (`palabras * 4.5 + 800`, techo 32000) en vez de ser fijo.
+   Traducir ocupa mas que el original en casi todos los idiomas.
+3. `leerJson()` tolerante: quita vallas ```json, extrae el primer `{...}`, y si sigue sin parsear
+   **rescata por regex los pares `"clave": "valor"` que si estan cerrados**. Quien llama ve que
+   faltan claves.
+
+Y una red debajo: si faltan bloques, `traducirTanda()` **parte la tanda en dos y reintenta cada
+mitad** (hasta 4 niveles). Repitiendo, cualquier bloque acaba yendo solo en su llamada, que es el
+caso en el que es imposible que no quepa. Un bloque que aun asi falle se queda en el idioma original
+y se avisa en el log, en vez de tumbar el episodio entero.
+
+## 29. Varios kits en un proyecto: anadir episodios en vez de reemplazar
+
+**El sintoma.** "Importar kit de otra IA" **reemplazaba** el proyecto en vez de anadir el episodio 2.
+
+**Dos causas distintas:**
+
+1. La ruta `/projects/importar-kit` **siempre creaba un proyecto nuevo** (`slug + Date.now()`).
+2. Aunque no lo hiciera, `importProject` solo sabia leer UN kit: `localizarKit()` busca el mejor
+   `.md` de todo el arbol y se queda con uno. Copiar un segundo kit en `guion/` habria hecho que
+   uno de los dos guiones desapareciera.
+
+**La solucion.**
+
+- Cada kit se copia en **su propia subcarpeta** de `guion/` con una marca `_kit.json` que guarda su
+  numero de episodio, el nombre y la carpeta de origen.
+- `importProject()` mira si hay marcas. **Si no las hay, se comporta exactamente como antes**
+  (`leerUnKit`): un kit normal viene repartido en subcarpetas (`01_YOUTUBE/`, `02_PODCAST/`) y
+  trocearlo por carpetas romperia todos los que ya funcionan. Solo se parte con marcas explicitas.
+- `unirKits()` junta los episodios resolviendo choques de numeracion: si el numero esta cogido, se
+  pasa al primero libre. Perder un episodio por un choque es mucho peor que verlo renumerado.
+- `renumerar()` cambia tambien el prefijo de los ids de plano (`ep02_s07`), que es lo que ata cada
+  imagen y cada locucion a su plano.
+- Un proyecto antiguo con los `.md` sueltos en `guion/` se **recoge** a su propia carpeta la primera
+  vez que se le anade un segundo episodio (`recogerKitSuelto`), respetando su numeracion original.
+
+**`numeroDesdeNombre()`** deduce el numero del nombre de carpeta: `EP02`, `T2E05`, `capitulo-3`,
+`PARTE 7`, `episodio_12`. El separador se escribe a mano (`(?:^|[^A-Za-z0-9])`) y **no con `\b`**,
+porque el guion bajo cuenta como letra: en `LA_OTRA_LINEA_EP02` no hay ningun limite de palabra
+delante de `EP` y `\bEP` no encuentra nada — que es justo el nombre de carpeta de los kits reales.
+`EP2026` se descarta por el tope de 300: es un ano, no un episodio.
+
+Se deduce del **nombre de la carpeta y no de la cabecera del guion** a proposito: practicamente
+todos los kits generados por IA empiezan por `# EPISODIO 1` aunque sean el septimo.
+
+## 30. Borrar un episodio (`DELETE /api/episode/:n`)
+
+Se lleva por delante tres cosas, y las tres hacen falta:
+
+1. El episodio de `project.json`.
+2. **La carpeta del kit que lo genero.** Sin esto la siguiente reimportacion lo resucita y parece
+   que el borrado no ha funcionado.
+3. Sus assets — **solo si se pide** (`?assets=1`). Por defecto se conservan: casi siempre se borra
+   un episodio para volver a importarlo corregido, y rehacer treinta imagenes cuesta dinero.
+
+Si el episodio venia de un kit suelto (proyecto de un solo episodio, sin marca), no se toca el
+guion —borrarlo dejaria el proyecto sin nada— y se devuelve un `aviso` para decirlo.
+
+## 31. "Se queda parado" en el montaje: no lo estaba, es que no informaba
+
+**El sintoma.** El montaje se planta en `Plano 7/9 — 1.7 (image)` y no se mueve.
+
+**La causa.** `run()` buscaba el avance con un regex sobre `time=` del stderr. Esa linea SOLO la
+escribe ffmpeg con el nivel de log por defecto, y aqui se usa `-loglevel warning`: **el progreso no
+llegaba nunca**. Dentro de un plano no habia ni una senal. En un documental daba igual —cada plano
+son 8 segundos— pero un podcast conversacional montado en video tiene planos de tres y cuatro
+minutos, y ahi la pantalla se queda quieta un cuarto de hora.
+
+**Los arreglos:**
+
+1. `-progress pipe:1 -nostats` en todas las llamadas. Escribe `clave=valor` en la salida estandar
+   independientemente del nivel de log; se lee `out_time_us` y se traduce a porcentaje y a tiempo
+   restante estimado. El buffer puede partir una linea en dos, de ahi el acumulador `resto`.
+2. La etiqueta del plano lleva ahora su DURACION (`Plano 7/9 — 1.7 (image, 3:24)`), para que se vea
+   de antemano que ese plano va a tardar.
+3. **Vigilante de bloqueo.** El corte NO va por tiempo total —un plano puede tardar minutos de
+   verdad— sino por tiempo SIN AVANZAR: si ffmpeg no emite nada en 4 minutos, se le mata y se dice
+   que casi siempre es una imagen corrupta en ese plano. Antes no habia ningun timeout: se podia
+   quedar colgado para siempre.
+
+**El coste del Ken Burns: cuidado con medir a la resolucion equivocada.**
+
+Primera medicion, a **1280x720**: 60 s tardaban 19,8 s con Ken Burns y 19,6 s sin el. Conclusion
+—equivocada— "no cuesta nada, manda el codificador". A esa resolucion el filtro cabe de sobra en el
+tiempo que tarda x264 y la diferencia se diluye.
+
+Repetida a **1920x1080**, que es como se monta de verdad:
+
+| Plano (1080p, medium, crf 19) | Con Ken Burns | Sin Ken Burns |
+|---|---|---|
+| 60 s | 30,9 s | 20,6 s |
+
+Un **50 % mas**. La leccion: medir a la resolucion real, no a una comoda.
+
+**El criterio para quitarlo no es la duracion, es la VELOCIDAD del movimiento.** Lo que se percibe
+no es el zoom total sino cuanto cambia el encuadre por segundo. Un 16 % en 8 s son 2 %/s y se ve;
+el mismo 16 % en 3 min y medio son 0,076 %/s y no lo ve nadie. Por debajo de
+`MIN_ZOOM_POR_SEGUNDO = 0.15` el zoompan no aporta nada y cuesta ese 50 %, asi que se quita y se
+dice en el log con el numero exacto.
+
+Con el zoom por defecto el umbral cae en planos de mas de ~107 s. **En un documental no salta
+nunca.** Salta en un podcast conversacional montado en video, donde cada bloque son tres o cuatro
+minutos sobre una sola imagen — que es justo el caso donde el montaje se hacia eterno. Medido: un
+plano de 210 s pasa de ~108 s a 72,5 s.
+
+**Otra idea probada y descartada.** Codificar los segmentos intermedios (los que se recodifican
+despues al quemar subtitulos) con `ultrafast` en vez de `veryfast`. Medido a 1080p: 60 s pasan de
+31,5 s a 29,7 s (un 6 %), pero el temporal pasa de 3,9 MB a 21,6 MB. En un episodio de media hora
+son 650 MB de temporales para ahorrar un minuto. No compensa.
+
+## 32. Traducir: las tandas van en paralelo
+
+Al pasar el reparto de lotes de "12 bloques" a "900 palabras" (ver el apartado 28) salen mas tandas
+que antes, y se lanzaban una detras de otra. Cada tanda es una llamada independiente —no comparten
+contexto— asi que encadenarlas solo servia para esperar.
+
+Ahora van **de tres en tres**. Tres y no mas: por encima de eso los proveedores empiezan a devolver
+429 y se tarda mas por los reintentos. Una tanda que falle del todo no tumba a las demas: esos
+bloques se quedan en el idioma original y se avisa en el log.

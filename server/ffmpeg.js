@@ -1,0 +1,1120 @@
+/**
+ * ffmpeg.js — motor de montaje: Ken Burns, concatenacion, mezcla de audio con
+ * ducking de musica, rotulos ASS y subtitulos SRT.
+ *
+ * Toda la sincronia sale del audio: la duracion de cada plano es la duracion
+ * de su locucion mas los silencios de entrada/salida. Nada se estira a mano.
+ *
+ * @author    Ecom Experts <ecomyseo@gmail.com>
+ * @copyright 2026 Ecom Experts
+ * @license   AFL-3.0
+ */
+'use strict';
+
+const fs = require('fs');
+const path = require('path');
+const { spawn } = require('child_process');
+
+/**
+ * Localiza ffmpeg/ffprobe. En modo empaquetado (.exe) no existe node_modules:
+ * los binarios se distribuyen en la carpeta bin/ junto al ejecutable.
+ * Orden: variable de entorno -> bin/ junto al .exe -> node_modules -> PATH.
+ */
+function locateBinary(name, envVar, resolveFromModules) {
+    const fromEnv = (process.env[envVar] || '').trim();
+    if (fromEnv && fs.existsSync(fromEnv)) {
+        return fromEnv;
+    }
+
+    const exeName = process.platform === 'win32' ? name + '.exe' : name;
+    const candidates = [
+        path.join(path.dirname(process.execPath), 'bin', exeName),
+        path.join(path.dirname(process.execPath), exeName),
+    ];
+    for (const candidate of candidates) {
+        if (fs.existsSync(candidate)) {
+            return candidate;
+        }
+    }
+
+    if (!process.pkg) {
+        try {
+            const fromModules = resolveFromModules();
+            if (fromModules && fs.existsSync(fromModules)) {
+                return fromModules;
+            }
+        } catch (err) { /* no instalado: se cae al PATH */ }
+    }
+
+    return exeName; // ultima opcion: que lo resuelva el PATH del sistema
+}
+
+const FFMPEG = locateBinary('ffmpeg', 'FFMPEG_PATH', () => require('ffmpeg-static'));
+const FFPROBE = locateBinary('ffprobe', 'FFPROBE_PATH', () => require('ffprobe-static').path);
+
+/* ------------------------------------------------------------------ base -- */
+
+/* Si ffmpeg no da senales de vida en este tiempo, se le mata.
+   Un plano puede tardar minutos de verdad —un still de tres minutos con Ken
+   Burns son miles de fotogramas—, asi que el corte NO puede ir por tiempo
+   total: va por tiempo SIN AVANZAR. Mientras siga produciendo fotogramas, se
+   le deja trabajar el rato que haga falta. */
+const SIN_AVANZAR_MS = 4 * 60 * 1000;
+
+/* Por debajo de este ritmo de zoom (% del encuadre por segundo) el movimiento
+   de camara no se percibe. Ver el motivo y la medicion en renderShotVideo.
+   Con el zoom por defecto (1.16) el umbral cae en planos de mas de ~107 s. */
+const MIN_ZOOM_POR_SEGUNDO = 0.15;
+
+/**
+ * Lanza un binario y espera.
+ *
+ * `onProgress(segundos)` recibe por donde va ffmpeg dentro del fichero que esta
+ * escribiendo. Sale de `-progress pipe:1`, que escribe pares clave=valor en la
+ * salida estandar. NO se saca de `time=` del stderr: esa linea solo aparece con
+ * el nivel de log por defecto, y aqui se usa `-loglevel warning`, asi que el
+ * progreso no llegaba NUNCA. De ahi que un plano largo pareciera colgado.
+ */
+function run(bin, args, { cwd, onLog, onProgress, vigilar = false } = {}) {
+    return new Promise((resolve, reject) => {
+        const child = spawn(bin, args, { cwd, windowsHide: true });
+        let stderr = '';
+        let ultimaSenal = Date.now();
+        let vigilante = null;
+        let muerto = false;
+
+        const cerrarVigilante = () => {
+            if (vigilante) { clearInterval(vigilante); vigilante = null; }
+        };
+        if (vigilar) {
+            vigilante = setInterval(() => {
+                if (Date.now() - ultimaSenal < SIN_AVANZAR_MS) { return; }
+                muerto = true;
+                cerrarVigilante();
+                try { child.kill('SIGKILL'); } catch (err) { /* ya no estaba */ }
+            }, 15000);
+        }
+
+        child.stderr.on('data', (chunk) => {
+            const text = chunk.toString();
+            ultimaSenal = Date.now();
+            stderr += text;
+            if (stderr.length > 40000) {
+                stderr = stderr.slice(-20000);
+            }
+        });
+
+        let stdout = '';
+        let resto = '';
+        child.stdout.on('data', (c) => {
+            const text = c.toString();
+            ultimaSenal = Date.now();
+            stdout += text;
+            if (!onProgress) { return; }
+            /* `-progress` escribe bloques de `clave=valor` por linea. Interesa
+               `out_time_us` (microsegundos ya escritos). Puede llegar partido
+               entre dos trozos, de ahi el `resto`. */
+            resto += text;
+            const lineas = resto.split(/\r?\n/);
+            resto = lineas.pop() || '';
+            for (const l of lineas) {
+                const m = /^out_time_us=(\d+)$/.exec(l.trim());
+                if (m) { onProgress(Number(m[1]) / 1e6); }
+            }
+        });
+
+        child.on('error', (err) => { cerrarVigilante(); reject(err); });
+        child.on('close', (code) => {
+            cerrarVigilante();
+            if (muerto) {
+                reject(new Error(
+                    `ffmpeg se ha quedado bloqueado: ${Math.round(SIN_AVANZAR_MS / 60000)} minutos `
+                    + 'sin avanzar ni un fotograma, asi que lo he cortado.\n\n'
+                    + 'Casi siempre es una imagen corrupta o enorme en ese plano: borrala con la "x" '
+                    + 'y vuelve a montar.\n' + stderr.slice(-1500)));
+                return;
+            }
+            if (code === 0) {
+                resolve({ stdout, stderr });
+            } else {
+                reject(new Error(`ffmpeg salio con codigo ${code}\n${stderr.slice(-3000)}`));
+            }
+        });
+    });
+}
+
+/** Segundos a "3 min" / "1 h 20 min" / "45 s". Para decir cuanto queda. */
+function reloj(segundos) {
+    const s = Math.max(0, Math.round(segundos));
+    if (s < 90) { return `${s} s`; }
+    const min = Math.round(s / 60);
+    if (min < 60) { return `${min} min`; }
+    return `${Math.floor(min / 60)} h ${min % 60} min`;
+}
+
+function ffmpeg(args, opts) {
+    const o = opts || {};
+    /* `-progress pipe:1` y `-nostats` van SIEMPRE: es lo unico que permite
+       saber por donde va y, de paso, distinguir "lento" de "colgado". */
+    return run(FFMPEG,
+        ['-hide_banner', '-loglevel', 'warning', '-nostats', '-progress', 'pipe:1', '-y'].concat(args),
+        Object.assign({ vigilar: true }, o));
+}
+
+async function probeDuration(file) {
+    if (!file || !fs.existsSync(file)) {
+        return 0;
+    }
+    const { stdout } = await run(FFPROBE, [
+        '-v', 'error',
+        '-show_entries', 'format=duration',
+        '-of', 'default=noprint_wrappers=1:nokey=1',
+        file,
+    ]);
+    const value = parseFloat(String(stdout).trim());
+    return Number.isFinite(value) ? value : 0;
+}
+
+async function checkTools() {
+    const out = { ffmpeg: FFMPEG, ffprobe: FFPROBE, ok: false, version: '' };
+    try {
+        const { stdout, stderr } = await run(FFMPEG, ['-version']);
+        out.version = String(stdout || stderr).split('\n')[0];
+        out.ok = true;
+    } catch (err) {
+        out.error = err.message;
+    }
+    return out;
+}
+
+/* -------------------------------------------------------------- Ken Burns -- */
+
+/**
+ * Traduce la indicacion de camara del guion (doc 04) a un movimiento real.
+ */
+function cameraMove(cameraText, index) {
+    const t = String(cameraText || '').toLowerCase();
+    if (/pull-?back|retroceso|zoom out|aleja/.test(t)) return 'zoomout';
+    if (/dolly-?in|push-?in|acerca|zoom in|avance/.test(t)) return 'zoomin';
+    if (/izquierda a derecha|left to right|pan.*derecha/.test(t)) return 'panright';
+    if (/derecha a izquierda|right to left|pan.*izquierda/.test(t)) return 'panleft';
+    if (/tilt ascendente|hacia el cielo|tilt up|asciende/.test(t)) return 'tiltup';
+    if (/tilt descendente|tilt down|desciende|hacia el suelo/.test(t)) return 'tiltdown';
+    if (/orbita|órbita|orbit/.test(t)) return 'zoomin';
+    if (/parallax|fija|estatic/.test(t)) return 'zoomin';
+    // Sin indicacion: alterna para que no se note repeticion.
+    return ['zoomin', 'panright', 'zoomout', 'panleft', 'tiltup', 'zoomin'][index % 6];
+}
+
+/**
+ * Construye el filtro zoompan. Se evitan comas dentro de las expresiones para
+ * no tener que escapar el filtergraph.
+ */
+function kenBurnsFilter(move, frames, width, height, zoomAmount) {
+    const z = Number(zoomAmount) || 1.16;
+    const n = Math.max(2, frames - 1);
+    // Solo hace falta ampliar lo que se va a recortar con el zoom, no el doble:
+    // asi el zoompan trabaja con la mitad de pixeles y el montaje va al doble.
+    const factor = Math.min(2, Math.max(1.25, z * 1.12));
+    const bw = Math.round((width * factor) / 2) * 2;
+    const bh = Math.round((height * factor) / 2) * 2;
+    const big = `scale=${bw}:${bh}:force_original_aspect_ratio=increase,crop=${bw}:${bh}`;
+    const cx = "'iw/2-(iw/zoom/2)'";
+    const cy = "'ih/2-(ih/zoom/2)'";
+    let zExpr = `'1+${(z - 1).toFixed(4)}*on/${n}'`;
+    let xExpr = cx;
+    let yExpr = cy;
+
+    switch (move) {
+        case 'zoomout':
+            zExpr = `'${z.toFixed(4)}-${(z - 1).toFixed(4)}*on/${n}'`;
+            break;
+        case 'panright':
+            zExpr = `'${z.toFixed(4)}'`;
+            xExpr = `'(iw-iw/zoom)*on/${n}'`;
+            break;
+        case 'panleft':
+            zExpr = `'${z.toFixed(4)}'`;
+            xExpr = `'(iw-iw/zoom)*(1-on/${n})'`;
+            break;
+        case 'tiltup':
+            zExpr = `'${z.toFixed(4)}'`;
+            yExpr = `'(ih-ih/zoom)*(1-on/${n})'`;
+            break;
+        case 'tiltdown':
+            zExpr = `'${z.toFixed(4)}'`;
+            yExpr = `'(ih-ih/zoom)*on/${n}'`;
+            break;
+        default:
+            break;
+    }
+
+    return `${big},zoompan=z=${zExpr}:x=${xExpr}:y=${yExpr}:d=1:s=${width}x${height}:fps=${'FPS'}`;
+}
+
+/* -------------------------------------------------------- orientaciones -- */
+
+/** Formatos de salida. `both` genera los dos ficheros. */
+const FORMATOS = {
+    horizontal: { id: 'horizontal', width: 1920, height: 1080, aspect: '16:9', sufijo: '_16x9', nombre: 'YouTube (horizontal)' },
+    vertical: { id: 'vertical', width: 1080, height: 1920, aspect: '9:16', sufijo: '_9x16', nombre: 'Shorts / TikTok / Reels (vertical)' },
+    cuadrado: { id: 'cuadrado', width: 1080, height: 1080, aspect: '1:1', sufijo: '_1x1', nombre: 'Instagram (cuadrado)' },
+};
+
+function formatosDe(orientation) {
+    if (orientation === 'both') {
+        return [FORMATOS.horizontal, FORMATOS.vertical];
+    }
+    if (orientation === 'todos') {
+        return [FORMATOS.horizontal, FORMATOS.vertical, FORMATOS.cuadrado];
+    }
+    return [FORMATOS[orientation] || FORMATOS.horizontal];
+}
+
+/**
+ * Encaja una imagen de una proporcion en un lienzo de otra.
+ *
+ *   cover  recorta para llenar. Solo vale si las proporciones se parecen.
+ *   blur   ajusta entera y rellena con una copia ampliada y desenfocada.
+ *          Es el acabado estandar de Shorts/Reels y NO pierde encuadre.
+ *   pad    ajusta entera con barras de color solido. Para capturas de
+ *          pantalla: recortar una interfaz seria perder informacion.
+ */
+function fitFilter(entrada, salida, { width, height, mode }) {
+    const W = width;
+    const H = height;
+    if (mode === 'cover') {
+        return `[${entrada}]scale=${W}:${H}:force_original_aspect_ratio=increase,crop=${W}:${H}[${salida}]`;
+    }
+    if (mode === 'pad') {
+        return `[${entrada}]scale=${W}:${H}:force_original_aspect_ratio=decrease,`
+            + `pad=${W}:${H}:(ow-iw)/2:(oh-ih)/2:color=0x0b0e14[${salida}]`;
+    }
+    // blur
+    return `[${entrada}]split=2[bgsrc][fgsrc];`
+        + `[bgsrc]scale=${W}:${H}:force_original_aspect_ratio=increase,crop=${W}:${H},`
+        + `gblur=sigma=28,eq=brightness=-0.18:saturation=0.7[bg];`
+        + `[fgsrc]scale=${W}:${H}:force_original_aspect_ratio=decrease[fg];`
+        + `[bg][fg]overlay=(W-w)/2:(H-h)/2[${salida}]`;
+}
+
+/**
+ * Decide como encajar segun el material y el lienzo.
+ */
+function decideFit({ kind, sourceAspect, targetAspect, preferido }) {
+    /* Una captura de pantalla NUNCA se recorta, ni aunque se pida a mano: se
+       perderia parte de la interfaz, que es justo lo que el video ensena.
+       Esta comprobacion va ANTES que la preferencia; si iba despues, poner
+       "recortar" en Ajustes cortaba tambien las capturas, en contra de lo que
+       la propia pantalla de Ajustes promete. */
+    if (kind === 'screenshot') {
+        return Math.abs(sourceAspect - targetAspect) < 0.02 ? 'cover' : 'pad';
+    }
+    if (preferido && preferido !== 'auto') {
+        return preferido;
+    }
+
+    const diferencia = Math.abs(sourceAspect - targetAspect) / Math.max(sourceAspect, targetAspect);
+    if (diferencia < 0.12) {
+        return 'cover';           // practicamente la misma proporcion
+    }
+
+    // 4:3 en 16:9 y parecidos: recortar quita poco y llena la pantalla.
+    const mismaOrientacion = (sourceAspect >= 1) === (targetAspect >= 1);
+    if (mismaOrientacion && diferencia < 0.35) {
+        return 'cover';
+    }
+
+    /* VERTICAL dentro de un lienzo HORIZONTAL: se RECORTA.
+       Rellenando, el contenido queda en una franja central que ocupa un tercio
+       de la pantalla y los dos lados son fondo borroso: se ve pobre y se
+       desperdicia el video entero. Recortando por el centro se pierde alto,
+       pero lo que queda llena la pantalla. */
+    if (sourceAspect < 1 && targetAspect > 1) {
+        return 'cover';
+    }
+
+    /* Al reves —horizontal dentro de un lienzo vertical— NO se recorta: de un
+       16:9 solo sobrevive un 32% del ancho, y eso parte por la mitad casi
+       cualquier encuadre. Ademas, en redes el fondo borroso es el lenguaje
+       normal del formato y nadie lo lee como un defecto. */
+    return 'blur';
+}
+
+/* ---------------------------------------------------- segmentos de video -- */
+
+/**
+ * Genera el clip de un plano con la duracion exacta que pide el audio.
+ */
+async function renderShotVideo({ shot, duration, index, source, buildDir, settings, formato, intermediate, onLog }) {
+    const r = settings.render;
+    const F = formato || FORMATOS.horizontal;
+    const W = F.width;
+    const H = F.height;
+
+    /* Si al final se van a quemar rotulos/subtitulos, todo el video se vuelve a
+       codificar en el mux: los segmentos solo son un paso intermedio y se
+       generan rapido y casi sin perdida. Si no, este es el encode definitivo.
+
+       NOTA: se probo `ultrafast` para el intermedio, pensando que se ganaria
+       tiempo al ser material que se tira. Medido a 1080p, un plano de 60 s pasa
+       de 31,5 s a 29,7 s (un 6 %) pero el fichero temporal pasa de 3,9 MB a
+       21,6 MB. En un episodio de media hora eso son 650 MB de temporales para
+       ahorrar un minuto. No compensa: se queda en `veryfast`. */
+    const preset = intermediate ? 'veryfast' : (r.preset || 'medium');
+    const crf = intermediate ? Math.max(12, Number(r.crf || 19) - 5) : Number(r.crf || 19);
+    const out = path.join(buildDir, `seg_${String(index + 1).padStart(3, '0')}.mp4`);
+    const fade = r.transition === 'fade' ? Number(r.transitionDuration) || 0.45 : 0;
+    const fps = Number(r.fps) || 30;
+    const frames = Math.max(2, Math.round(duration * fps));
+
+    const kind = shot && shot.kind === 'screenshot' ? 'screenshot' : 'photo';
+    const targetAspect = W / H;
+
+    let args;
+    let filtros;
+
+    if (source && source.type === 'video') {
+        const sa = source.aspect || (16 / 9);
+        const fit = decideFit({ kind, sourceAspect: sa, targetAspect, preferido: r.fit });
+        args = ['-stream_loop', '-1', '-i', source.file, '-t', duration.toFixed(3)];
+        filtros = `[0:v]fps=${fps},setsar=1[src];` + fitFilter('src', 'fitted', { width: W, height: H, mode: fit });
+    } else if (source && source.type === 'image') {
+        const sa = source.aspect || (16 / 9);
+        const fit = decideFit({ kind, sourceAspect: sa, targetAspect, preferido: r.fit });
+
+        // El Ken Burns se hace SOBRE LA PROPORCION ORIGINAL y despues se encaja
+        // en el lienzo. Al reves (recortar primero) se pierde encuadre.
+        const kbW = Math.round((sa >= 1 ? 1920 : 1080 * sa) / 2) * 2;
+        const kbH = Math.round(kbW / sa / 2) * 2;
+
+        /* Una CAPTURA de pantalla se monta QUIETA. El Ken Burns, por suave que
+           sea, recorta: con zoom 1.05 se pierde un 5 % de los bordes, y en una
+           interfaz eso significa comerse un boton o media palabra. Ademas, el
+           espectador tiene que poder LEERLA. */
+        const esCaptura = kind === 'screenshot';
+
+        /* Y se quita cuando el movimiento ES IMPERCEPTIBLE.
+           Lo que se nota no es el zoom total sino la VELOCIDAD: un 16 % en 8
+           segundos son 2 % por segundo y se ve; el mismo 16 % repartido en tres
+           minutos y medio son 0,076 % por segundo, que no lo ve nadie. Por
+           debajo del umbral el zoompan no aporta NADA y cuesta caro: medido a
+           1920x1080, un plano de 60 s tarda 30,9 s con Ken Burns y 20,6 s sin
+           el, un 50 % mas. (A 1280x720 la diferencia se diluye, de ahi que una
+           medicion anterior a esa resolucion no la viera.)
+           En un documental esto no salta nunca: hace falta un plano de mas de
+           dos minutos. Salta en un podcast conversacional montado en video,
+           donde cada bloque de dialogo son tres o cuatro minutos sobre una sola
+           imagen — que es justo donde el montaje se hacia eterno. */
+        const zoom = Number(r.kenBurnsZoom) || 1.16;
+        const porSegundo = duration > 0 ? ((zoom - 1) * 100) / duration : 99;
+        const imperceptible = porSegundo < MIN_ZOOM_POR_SEGUNDO;
+
+        const conMovimiento = r.kenBurns && !esCaptura && !imperceptible;
+        if (r.kenBurns && !esCaptura && imperceptible && onLog) {
+            onLog(`plano de ${Math.round(duration)} s: sin Ken Burns. `
+                + `El zoom quedaria en ${porSegundo.toFixed(3)} % por segundo, que no se ve, `
+                + 'y cuesta un 50 % mas de tiempo de montaje.');
+        }
+        const kb = conMovimiento
+            ? kenBurnsFilter(cameraMove(shot.camera, index), frames, kbW, kbH, Number(r.kenBurnsZoom))
+                .replace('fps=FPS', `fps=${fps}`)
+            : `scale=${kbW}:${kbH}:force_original_aspect_ratio=decrease,fps=${fps}`;
+
+        args = ['-loop', '1', '-framerate', String(fps), '-t', duration.toFixed(3), '-i', source.file];
+        filtros = `[0:v]${kb},setsar=1[src];` + fitFilter('src', 'fitted', { width: W, height: H, mode: fit });
+    } else {
+        // Sin material: tarjeta negra, para no romper el montaje.
+        args = ['-f', 'lavfi', '-i', `color=c=0x0b0e14:s=${W}x${H}:r=${fps}`, '-t', duration.toFixed(3)];
+        filtros = `[0:v]setsar=1[fitted]`;
+    }
+
+    let cola = '[fitted]';
+    let post = 'format=yuv420p';
+    if (fade > 0 && duration > fade * 2.2) {
+        post = `fade=t=in:st=0:d=${fade.toFixed(2)},fade=t=out:st=${(duration - fade).toFixed(2)}:d=${fade.toFixed(2)},` + post;
+    }
+    const filterComplex = `${filtros};${cola}${post}[vout]`;
+
+    /* Se avisa POR DONDE VA y CUANTO QUEDA.
+       Un plano de tres minutos tarda varios minutos en codificarse, y sin esto
+       la pantalla se queda con "Plano 7/9" fija y parece colgada. Es justo lo
+       que pasa al montar un podcast conversacional en video: nueve planos de
+       tres o cuatro minutos cada uno.
+       Solo se informa cada 10 %, para no llenar el log. */
+    const empezo = Date.now();
+    let ultimoPct = -1;
+    const onProgress = onLog && duration > 8
+        ? (seg) => {
+            const pct = Math.min(100, Math.round((seg / duration) * 100));
+            if (pct < ultimoPct + 10 || pct < 5) { return; }
+            ultimoPct = pct;
+            const transcurrido = (Date.now() - empezo) / 1000;
+            const quedan = Math.round((transcurrido / (pct / 100)) - transcurrido);
+            onLog(`montando... ${pct}%` + (quedan > 5 ? ` (quedan ~${reloj(quedan)})` : ''));
+        }
+        : null;
+
+    await ffmpeg(args.concat([
+        '-an',
+        '-filter_complex', filterComplex,
+        '-map', '[vout]',
+        '-t', duration.toFixed(3),
+        '-r', String(fps),
+        '-c:v', 'libx264',
+        '-preset', preset,
+        '-crf', String(crf),
+        '-pix_fmt', 'yuv420p',
+        '-movflags', '+faststart',
+        out,
+    ]), { onLog, onProgress });
+
+    return out;
+}
+
+/** Proporcion de un fichero de imagen o video. */
+async function probeAspect(file) {
+    try {
+        const { stdout } = await run(FFPROBE, [
+            '-v', 'error', '-select_streams', 'v:0',
+            '-show_entries', 'stream=width,height',
+            '-of', 'csv=p=0:s=x', file,
+        ]);
+        const [w, h] = String(stdout).trim().split('x').map(Number);
+        if (w > 0 && h > 0) {
+            return w / h;
+        }
+    } catch (err) { /* se usa el valor por defecto */ }
+    return 16 / 9;
+}
+
+/* ---------------------------------------------------- segmentos de audio -- */
+
+/**
+ * Pista de audio de un plano: la voz, y debajo el efecto de sonido si lo hay.
+ *
+ * El efecto va MUY por debajo (18% por defecto) y en bucle si es mas corto que
+ * el plano: es ambiente, no un golpe. Si sonara al mismo nivel que la voz, se
+ * comeria la narracion, que es justo lo que no puede pasar.
+ */
+async function renderShotAudio({ voiceFile, duration, padStart, index, buildDir, soundFile, soundVolume = 0.18, onLog }) {
+    const out = path.join(buildDir, `aud_${String(index + 1).padStart(3, '0')}.wav`);
+    const conEfecto = soundFile && fs.existsSync(soundFile);
+
+    if (conEfecto) {
+        const delayMs = Math.max(0, Math.round(padStart * 1000));
+        const vol = Math.min(1, Math.max(0, Number(soundVolume) || 0.18));
+        const args = ['-i', soundFile];
+        const filtros = [];
+        if (voiceFile && fs.existsSync(voiceFile)) {
+            args.unshift('-i', voiceFile);
+            filtros.push(`[0:a]aresample=48000,adelay=${delayMs}:all=1,apad[voz]`);
+            filtros.push(`[1:a]aresample=48000,aloop=loop=-1:size=2e9,volume=${vol}[sfx]`);
+            filtros.push('[voz][sfx]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[mix]');
+        } else {
+            filtros.push(`[0:a]aresample=48000,aloop=loop=-1:size=2e9,volume=${vol},apad[mix]`);
+        }
+        try {
+            await ffmpeg(args.concat([
+                '-filter_complex', filtros.join(';'),
+                '-map', '[mix]',
+                '-t', duration.toFixed(3),
+                '-ar', '48000', '-ac', '2', '-c:a', 'pcm_s16le',
+                out,
+            ]), { onLog });
+            return out;
+        } catch (err) {
+            // Si el efecto da problemas se entrega la voz limpia: mejor eso que
+            // perder el plano entero por un sonido de ambiente.
+            if (onLog) { onLog('AVISO: fallo al mezclar el efecto de sonido, se usa solo la voz.'); }
+        }
+    }
+
+    if (voiceFile && fs.existsSync(voiceFile)) {
+        const delayMs = Math.max(0, Math.round(padStart * 1000));
+        await ffmpeg([
+            '-i', voiceFile,
+            '-af', `aresample=48000,adelay=${delayMs}:all=1,apad`,
+            '-t', duration.toFixed(3),
+            '-ar', '48000', '-ac', '2', '-c:a', 'pcm_s16le',
+            out,
+        ], { onLog });
+    } else {
+        await ffmpeg([
+            '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo',
+            '-t', duration.toFixed(3),
+            '-c:a', 'pcm_s16le',
+            out,
+        ], { onLog });
+    }
+    return out;
+}
+
+/* ------------------------------------------------------------- concatenar -- */
+
+async function concatFiles(files, outFile, buildDir, { audio = false, onLog } = {}) {
+    const listName = audio ? 'concat_audio.txt' : 'concat_video.txt';
+    const listPath = path.join(buildDir, listName);
+
+    /* Se comprueba que TODOS estan antes de escribir la lista.
+       La lista va por nombre de fichero con `cwd` en la carpeta de montaje, asi
+       que si falta uno ffmpeg responde `Impossible to open 'pod_001.wav'` y sale
+       con 4294967294, que no le dice nada a nadie. Mejor decir cual falta y
+       donde tendria que estar. */
+    const faltan = files.filter((f) => !fs.existsSync(f));
+    if (faltan.length) {
+        throw new Error(
+            `Faltan ${faltan.length} de ${files.length} segmentos de montaje en ${buildDir}.\n`
+            + `El primero es "${path.basename(faltan[0])}".\n\n`
+            + 'Suele ser que el antivirus ha borrado o bloqueado ficheros de la carpeta de '
+            + 'material mientras se montaba. Vuelve a darle a montar: lo que falte se rehace.');
+    }
+    if (!files.length) {
+        throw new Error('No hay ningun segmento que unir.');
+    }
+
+    const body = files.map((f) => `file '${path.basename(f).replace(/'/g, "'\\''")}'`).join('\n');
+    fs.writeFileSync(listPath, body + '\n', 'utf8');
+
+    const codec = audio ? ['-c:a', 'pcm_s16le', '-ar', '48000', '-ac', '2'] : ['-c', 'copy'];
+    await ffmpeg([
+        '-f', 'concat', '-safe', '0', '-i', listName,
+    ].concat(codec).concat([path.basename(outFile)]), { cwd: buildDir, onLog });
+    return outFile;
+}
+
+/**
+ * Pega varios audios en uno solo (MP3).
+ *
+ * Se usa para los planos con VARIAS VOCES: cada personaje se locuta por su lado
+ * y aqui se unen en el orden del guion. Los ficheros pueden venir de rutas
+ * distintas, asi que se listan por ruta absoluta con `-safe 0` en vez de por
+ * nombre, que es lo que hace `concatFiles`.
+ *
+ * Se RECODIFICA a mp3 en vez de copiar: los trozos pueden venir de proveedores
+ * distintos, con frecuencias de muestreo distintas, y `-c copy` produciria un
+ * fichero con la duracion mal calculada.
+ */
+async function concatAudio(files, outFile, { onLog } = {}) {
+    if (!files.length) {
+        throw new Error('No hay audios que unir.');
+    }
+    if (files.length === 1) {
+        fs.copyFileSync(files[0], outFile);
+        return outFile;
+    }
+    const dir = path.dirname(outFile);
+    fs.mkdirSync(dir, { recursive: true });
+    const listPath = path.join(dir, `concat_voces_${Date.now()}.txt`);
+    const body = files.map((f) => `file '${f.replace(/\\/g, '/').replace(/'/g, "'\\''")}'`).join('\n');
+    fs.writeFileSync(listPath, body + '\n', 'utf8');
+    try {
+        await ffmpeg([
+            '-f', 'concat', '-safe', '0', '-i', listPath,
+            '-c:a', 'libmp3lame', '-b:a', '192k', '-ar', '44100', '-ac', '1',
+            outFile,
+        ], { onLog });
+    } finally {
+        try { fs.unlinkSync(listPath); } catch (err) { /* da igual */ }
+    }
+    return outFile;
+}
+
+/* ------------------------------------------------------------ mezcla audio -- */
+
+async function mixAudio({ voiceTrack, musicFile, total, outFile, settings, onLog }) {
+    const r = settings.render;
+    if (!musicFile || !fs.existsSync(musicFile)) {
+        fs.copyFileSync(voiceTrack, outFile);
+        return outFile;
+    }
+    const vol = Number(r.musicVolume) || 0.14;
+    const fadeOut = Math.max(0, total - 3);
+
+    const musicChain = [
+        'aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo',
+        `volume=${vol}`,
+        `atrim=0:${total.toFixed(3)}`,
+        'asetpts=N/SR/TB',
+        'afade=t=in:st=0:d=2',
+        `afade=t=out:st=${fadeOut.toFixed(2)}:d=3`,
+    ].join(',');
+
+    let filter;
+    if (r.musicDuck) {
+        filter =
+            `[1:a]${musicChain}[m];` +
+            `[0:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,asplit=2[v1][v2];` +
+            `[m][v1]sidechaincompress=threshold=0.035:ratio=7:attack=15:release=400[md];` +
+            `[md][v2]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95[a]`;
+    } else {
+        filter =
+            `[1:a]${musicChain}[m];` +
+            `[0:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo[v];` +
+            `[v][m]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95[a]`;
+    }
+
+    await ffmpeg([
+        '-i', voiceTrack,
+        '-stream_loop', '-1', '-i', musicFile,
+        '-filter_complex', filter,
+        '-map', '[a]',
+        '-t', total.toFixed(3),
+        '-ar', '48000', '-ac', '2', '-c:a', 'pcm_s16le',
+        outFile,
+    ], { onLog });
+
+    return outFile;
+}
+
+/* ------------------------------------------------------- rotulos y subs -- */
+
+function tc(seconds) {
+    const s = Math.max(0, seconds);
+    const h = Math.floor(s / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    const sec = s % 60;
+    return { h, m, sec };
+}
+
+function assTime(seconds) {
+    const { h, m, sec } = tc(seconds);
+    return `${h}:${String(m).padStart(2, '0')}:${sec.toFixed(2).padStart(5, '0')}`;
+}
+
+function srtTime(seconds) {
+    const { h, m, sec } = tc(seconds);
+    const whole = Math.floor(sec);
+    const ms = Math.round((sec - whole) * 1000);
+    return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(whole).padStart(2, '0')},${String(ms).padStart(3, '0')}`;
+}
+
+/**
+ * Rotulos en ASS: serif dorada abajo a la izquierda, con desvanecido,
+ * segun la biblia de produccion (§3).
+ */
+function buildTitlesAss(timeline, settings, formato) {
+    const r = settings.render;
+    const F = formato || FORMATOS.horizontal;
+    // El tamano de letra se escala con el alto del lienzo: en vertical, un
+    // cuerpo pensado para 1080p se veria diminuto.
+    const vertical = F.width < F.height;
+    // El cuerpo se calcula sobre el ANCHO, que es lo que limita cuanto texto
+    // cabe por linea, no sobre el alto.
+    const cuerpo = vertical ? 40 : Math.round(52 * (F.height / 1080));
+    // En vertical los rotulos suben: abajo van los controles de la app.
+    const margenV = vertical ? 260 : Math.round(80 * (F.height / 1080));
+    const margenH = vertical ? 60 : 90;
+    const head = [
+        '[Script Info]',
+        'ScriptType: v4.00+',
+        `PlayResX: ${F.width}`,
+        `PlayResY: ${F.height}`,
+        // WrapStyle 0 = ajuste automatico con lineas equilibradas. Con 2 (el
+        // valor que traia) libass NO parte las lineas y el rotulo se sale del
+        // encuadre en cuanto no cabe, que es lo que pasa en vertical.
+        'WrapStyle: 0',
+        'ScaledBorderAndShadow: yes',
+        '',
+        '[V4+ Styles]',
+        'Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding',
+        // Colores ASS = &HAABBGGRR. Oro: RGB D9B45B -> BGR 5BB4D9.
+        `Style: Rotulo,${r.titleFont || 'Georgia'},${cuerpo},&H005BB4D9,&H005BB4D9,&HC8000000,&H96000000,0,0,0,0,100,100,1.5,0,1,2,2,1,${margenH},${margenH},${margenV},1`,
+        '',
+        '[Events]',
+        'Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text',
+    ];
+
+    const lines = [];
+    for (const item of timeline) {
+        if (!item.titles || !item.titles.length) {
+            continue;
+        }
+        const available = Math.max(1.5, item.duration - 0.6);
+        const slice = Math.min(5.5, available / item.titles.length);
+        item.titles.forEach((title, i) => {
+            const start = item.start + 0.4 + i * slice;
+            const end = Math.min(item.start + item.duration - 0.1, start + slice);
+            if (end <= start) {
+                return;
+            }
+            const text = String(title).replace(/\{/g, '(').replace(/\}/g, ')').replace(/\r?\n/g, ' ').trim();
+            lines.push(`Dialogue: 0,${assTime(start)},${assTime(end)},Rotulo,,0,0,0,,{\\fad(400,400)}${text}`);
+        });
+    }
+    return head.concat(lines).join('\n') + '\n';
+}
+
+/**
+ * Subtitulos SRT de la narracion. Reparte el tiempo del audio del plano entre
+ * sus frases, proporcionalmente a la longitud de cada una.
+ */
+function buildNarrationSrt(timeline, { maxChars = 84 } = {}) {
+    const entries = [];
+    for (const item of timeline) {
+        const text = (item.narration || []).join(' ').replace(/\s+/g, ' ').trim();
+        if (!text || !item.voiceDuration) {
+            continue;
+        }
+        const chunks = splitForSubtitles(text, maxChars);
+        const totalChars = chunks.reduce((a, c) => a + c.length, 0) || 1;
+        let cursor = item.start + item.padStart;
+        for (const chunk of chunks) {
+            const dur = Math.max(0.9, (chunk.length / totalChars) * item.voiceDuration);
+            entries.push({ start: cursor, end: cursor + dur, text: chunk });
+            cursor += dur;
+        }
+    }
+    return entries
+        .map((e, i) => `${i + 1}\n${srtTime(e.start)} --> ${srtTime(e.end)}\n${wrapTwoLines(e.text)}\n`)
+        .join('\n');
+}
+
+function splitForSubtitles(text, maxChars) {
+    const sentences = text.split(/(?<=[.!?…:;])\s+/).filter(Boolean);
+    const out = [];
+    for (const sentence of sentences) {
+        if (sentence.length <= maxChars) {
+            out.push(sentence);
+            continue;
+        }
+        const words = sentence.split(/\s+/);
+        let buf = '';
+        for (const word of words) {
+            if ((buf + ' ' + word).trim().length > maxChars) {
+                if (buf) {
+                    out.push(buf.trim());
+                }
+                buf = word;
+            } else {
+                buf = (buf + ' ' + word).trim();
+            }
+        }
+        if (buf) {
+            out.push(buf.trim());
+        }
+    }
+    return out.length ? out : [text];
+}
+
+function wrapTwoLines(text) {
+    if (text.length <= 46) {
+        return text;
+    }
+    const words = text.split(' ');
+    const half = Math.ceil(text.length / 2);
+    let line = '';
+    let i = 0;
+    while (i < words.length && (line + ' ' + words[i]).trim().length <= half) {
+        line = (line + ' ' + words[i]).trim();
+        i += 1;
+    }
+    return line + '\n' + words.slice(i).join(' ');
+}
+
+/* ---------------------------------------------------------------- mux final -- */
+
+/**
+ * Posiciones de la marca de agua, en coordenadas de filtro de ffmpeg.
+ * `M` es el margen; `W/H` el video y `w/h` el logo, que es como los nombra
+ * el filtro `overlay`.
+ */
+const POSICIONES_LOGO = {
+    'arriba-izquierda': 'M:M',
+    'arriba-derecha': 'W-w-M:M',
+    'abajo-izquierda': 'M:H-h-M',
+    'abajo-derecha': 'W-w-M:H-h-M',
+    centro: '(W-w)/2:(H-h)/2',
+};
+
+async function muxFinal({ videoFile, audioFile, outFile, buildDir, settings, formato, burnAss, burnSrt, logo, onLog, duracion }) {
+    const r = settings.render;
+    const F = formato || FORMATOS.horizontal;
+    const vertical = F.width < F.height;
+    const filters = [];
+    if (burnAss) {
+        filters.push(`ass=${path.basename(burnAss)}`);
+    }
+    if (burnSrt) {
+        // En vertical los subtitulos suben (abajo estan los controles de la app
+        // y el texto del creador) y crecen para poder leerse en el movil.
+        const cuerpo = vertical ? 30 : 22;
+        const margen = vertical ? 220 : 42;
+        const style = `FontName=${r.subtitleFont || 'Arial'},FontSize=${cuerpo},PrimaryColour=&H00FFFFFF,`
+            + `OutlineColour=&HC8000000,BorderStyle=1,Outline=3,Shadow=0,MarginV=${margen},`
+            + `MarginL=60,MarginR=60`;
+        filters.push(`subtitles=${path.basename(burnSrt)}:force_style='${style}'`);
+    }
+
+    const base = [
+        '-i', path.basename(videoFile),
+        '-i', path.basename(audioFile),
+    ];
+
+    /* Marca de agua / logotipo. Entra como tercera entrada y se compone con
+       `filter_complex`, no con `-vf`: hay que mezclar DOS flujos de video y
+       `-vf` solo sabe filtrar uno. El logo se escala a un porcentaje del ancho
+       del video, asi que el mismo fichero vale para 16:9 y para 9:16. */
+    let complejo = null;
+    if (logo && logo.file) {
+        base.push('-i', path.basename(logo.file));
+        const anchoLogo = Math.max(24, Math.round(F.width * (Number(logo.escala) || 0.12)));
+        const margen = Math.round(F.width * 0.03);
+        const pos = (POSICIONES_LOGO[logo.posicion] || POSICIONES_LOGO['abajo-derecha'])
+            .replace(/M/g, String(margen));
+        const opacidad = Math.min(1, Math.max(0.05, Number(logo.opacidad) || 0.85));
+        const previos = filters.length ? `[0:v]${filters.join(',')}[base];` : '';
+        const entradaBase = filters.length ? '[base]' : '[0:v]';
+        complejo = `${previos}`
+            + `[2:v]scale=${anchoLogo}:-1,format=rgba,colorchannelmixer=aa=${opacidad}[wm];`
+            + `${entradaBase}[wm]overlay=${pos}:format=auto[v]`;
+    }
+
+    base.push('-map', complejo ? '[v]' : '0:v:0', '-map', '1:a:0');
+
+    const recodificar = ['-c:v', 'libx264', '-preset', r.preset || 'medium',
+        '-crf', String(r.crf || 19), '-pix_fmt', 'yuv420p'];
+
+    let tail;
+    if (complejo) {
+        tail = ['-filter_complex', complejo].concat(recodificar);
+    } else if (filters.length) {
+        tail = ['-vf', filters.join(',')].concat(recodificar);
+    } else {
+        tail = ['-c:v', 'copy'];
+    }
+
+    const args = base.concat(tail).concat([
+        '-c:a', 'aac', '-b:a', '192k', '-ar', '48000',
+        '-movflags', '+faststart',
+        '-shortest',
+        path.basename(outFile),
+    ]);
+
+    /* Este es el paso MAS LARGO de todo el montaje cuando hay que recodificar:
+       pasa entero por libx264 otra vez, y en un episodio de media hora son
+       decenas de minutos. Sin decir por donde va, parece que se ha colgado. */
+    const total = Number(duracion) || 0;
+    const empezo = Date.now();
+    let ultimoPct = -1;
+    const onProgress = onLog && total > 20
+        ? (seg) => {
+            const pct = Math.min(100, Math.round((seg / total) * 100));
+            if (pct < ultimoPct + 5 || pct < 2) { return; }
+            ultimoPct = pct;
+            const va = (Date.now() - empezo) / 1000;
+            const quedan = Math.round((va / (pct / 100)) - va);
+            onLog(`codificando... ${pct}%` + (quedan > 5 ? ` (quedan ~${reloj(quedan)})` : ''));
+        }
+        : null;
+    if (onLog && total > 20 && (filters.length || complejo)) {
+        onLog(`Se recodifica el episodio entero (${reloj(total)}) porque lleva `
+            + [burnAss && 'rotulos', burnSrt && 'subtitulos', logo && 'marca de agua']
+                .filter(Boolean).join(' / ')
+            + `. Preset "${r.preset || 'medium'}", CRF ${r.crf || 19}.`);
+    }
+
+    try {
+        await ffmpeg(args, { cwd: buildDir, onLog, onProgress });
+    } catch (err) {
+        if (!filters.length && !complejo) {
+            throw err;
+        }
+        // Si libass no encuentra la fuente, o el logo da problemas, se entrega
+        // el video limpio en vez de perder todo el render. El rescate parte de
+        // cero: `base` puede llevar el "-map [v]" del filtro que ha fallado.
+        if (onLog) {
+            onLog('AVISO: fallo al quemar rotulos/subtitulos o el logo, se monta sin ellos. ' + err.message.slice(0, 200));
+        }
+        await ffmpeg([
+            '-i', path.basename(videoFile),
+            '-i', path.basename(audioFile),
+            '-map', '0:v:0', '-map', '1:a:0',
+            '-c:v', 'copy', '-c:a', 'aac', '-b:a', '192k', '-ar', '48000',
+            '-movflags', '+faststart', '-shortest', path.basename(outFile),
+        ], { cwd: buildDir, onLog });
+    }
+    return outFile;
+}
+
+/* ------------------------------------------------- miniatura de YouTube -- */
+
+/**
+ * Quema un texto grande sobre una imagen y la deja lista para subir.
+ *
+ * Sale a 1280x720 y comprimida por debajo de 2 MB, que es el limite de YouTube.
+ * El texto lleva contorno grueso y una sombra suave: sin eso, sobre un fondo
+ * claro no se lee, y una miniatura que no se lee no sirve para nada.
+ *
+ * El texto NO lo escribe el modelo de imagen a proposito: sigue cometiendo
+ * faltas, y una falta de ortografia en la miniatura hunde el video.
+ */
+/**
+ * Busca una fuente NEGRITA en el sistema para los rotulos de miniatura.
+ *
+ * `drawtext` sin `fontfile` usa la fuente por defecto de fontconfig, que en
+ * Windows a menudo no existe y tumba el filtro. Buscarla aqui evita que la
+ * miniatura salga sin texto por un detalle de instalacion.
+ */
+function fuenteGruesa() {
+    const candidatas = process.platform === 'win32'
+        ? ['C:/Windows/Fonts/impact.ttf', 'C:/Windows/Fonts/arialbd.ttf',
+            'C:/Windows/Fonts/seguibl.ttf', 'C:/Windows/Fonts/calibrib.ttf',
+            'C:/Windows/Fonts/arial.ttf']
+        : ['/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf',
+            '/System/Library/Fonts/Supplemental/Arial Bold.ttf'];
+    return candidatas.find((f) => fs.existsSync(f)) || null;
+}
+
+async function miniaturaConTexto({ entrada, salida, texto, posicion = 'izquierda', fuente, onLog }) {
+    const W = 1280;
+    const H = 720;
+    fuente = fuente || fuenteGruesa();
+
+    if (!texto) {
+        // Sin texto: solo se ajusta el tamano y el peso.
+        await ffmpeg(['-i', entrada, '-vf', `scale=${W}:${H}:force_original_aspect_ratio=increase,crop=${W}:${H}`,
+            '-q:v', '3', salida], { onLog });
+        return salida;
+    }
+
+    /* Se parte en lineas de 2-3 palabras: una linea larga sale diminuta al
+       reducir la miniatura al tamano al que se ve de verdad. */
+    const palabras = String(texto).trim().split(/\s+/);
+    const lineas = [];
+    for (let i = 0; i < palabras.length; i += (palabras.length > 4 ? 3 : 2)) {
+        lineas.push(palabras.slice(i, i + (palabras.length > 4 ? 3 : 2)).join(' '));
+    }
+
+    const tam = lineas.length > 2 ? 92 : 118;
+    const alturaBloque = lineas.length * tam * 1.15;
+    const yInicio = Math.round((H - alturaBloque) / 2);
+    const xExpr = posicion === 'derecha' ? `${Math.round(W * 0.52)}` : `${Math.round(W * 0.05)}`;
+
+    /* `drawtext` interpreta la barra invertida, los dos puntos y el porcentaje.
+       Las comillas simples se cambian por la tipografica: escaparlas dentro de
+       un valor ya entrecomillado es una pelea que no merece la pena, y en un
+       rotulo la comilla curva se ve mejor de todos modos. */
+    const escapar = (t) => String(t)
+        .replace(/\\/g, '\\\\')
+        .replace(/:/g, '\\:')
+        .replace(/%/g, '\\%')
+        .replace(/'/g, '’');
+
+    const filtros = [`scale=${W}:${H}:force_original_aspect_ratio=increase,crop=${W}:${H}`];
+
+    /* Velo oscuro DEGRADADO bajo el texto: garantiza contraste pase lo que pase
+       en la foto. Con `geq` sale un degradado continuo de verdad; a base de
+       cajas apiladas se ven las bandas, y una caja sola deja un corte vertical
+       duro en mitad de la imagen que canta al instante.
+
+       Las comas van dentro de comillas simples: ahi ffmpeg no las trata como
+       separador de filtros. */
+    const ANCHO = 0.62;          // hasta donde llega el velo
+    const FUERZA = 0.62;         // cuanto oscurece en el borde
+    const dist = posicion === 'derecha'
+        ? `max(0,1-(W-X)/(W*${ANCHO}))`
+        : `max(0,1-X/(W*${ANCHO}))`;
+    const factor = `(1-${FUERZA}*pow(${dist},2))`;
+    const velo = `geq=r='r(X,Y)*${factor}':g='g(X,Y)*${factor}':b='b(X,Y)*${factor}'`;
+
+    /* Respaldo por si `geq` no esta disponible en la compilacion de ffmpeg:
+       franjas finas, que se notan menos que una caja pero mas que el degradado. */
+    const veloFranjas = [];
+    const PASOS = 48;
+    const anchoTotal = Math.round(W * ANCHO);
+    const paso = Math.ceil(anchoTotal / PASOS);
+    for (let i = 0; i < PASOS; i++) {
+        const alfa = (FUERZA * Math.pow(1 - i / PASOS, 2)).toFixed(3);
+        const x = posicion === 'derecha' ? W - anchoTotal + (PASOS - 1 - i) * paso : i * paso;
+        veloFranjas.push(`drawbox=x=${x}:y=0:w=${paso + 1}:h=${H}:color=black@${alfa}:t=fill`);
+    }
+
+    filtros.push(velo);
+
+    lineas.forEach((linea, i) => {
+        const y = yInicio + Math.round(i * tam * 1.15);
+        const opciones = [
+            `text='${escapar(linea)}'`,
+            `x=${xExpr}`,
+            `y=${y}`,
+            `fontsize=${tam}`,
+            'fontcolor=white',
+            'borderw=8',
+            'bordercolor=black@0.9',
+            'shadowx=3', 'shadowy=3', 'shadowcolor=black@0.6',
+        ];
+        if (fuente) {
+            // La ruta de la fuente va con barras normales y los dos puntos de
+            // la unidad escapados: "C\:/Windows/Fonts/arialbd.ttf".
+            opciones.push(`fontfile='${String(fuente).replace(/\\/g, '/').replace(/:/g, '\\:')}'`);
+        }
+        filtros.push('drawtext=' + opciones.join(':'));
+    });
+
+    /* Tres intentos, de mejor a peor, para que la miniatura salga SIEMPRE:
+       degradado continuo -> franjas -> imagen limpia sin texto. */
+    const conFranjas = filtros.map((f) => (f === velo ? veloFranjas : [f])).flat();
+    const soloEscala = [`scale=${W}:${H}:force_original_aspect_ratio=increase,crop=${W}:${H}`];
+
+    const intentos = [
+        { nombre: 'degradado', vf: filtros },
+        { nombre: 'franjas', vf: conFranjas },
+        { nombre: 'sin texto', vf: soloEscala },
+    ];
+    let hecho = false;
+    for (const intento of intentos) {
+        try {
+            await ffmpeg(['-i', entrada, '-vf', intento.vf.join(','), '-q:v', '3', salida], { onLog });
+            hecho = true;
+            break;
+        } catch (err) {
+            if (onLog) {
+                onLog(`AVISO: la miniatura con ${intento.nombre} ha fallado (${err.message.slice(0, 90)}).`);
+            }
+        }
+    }
+    if (!hecho) {
+        throw new Error('No he podido generar la miniatura con ffmpeg.');
+    }
+
+    /* YouTube rechaza miniaturas de mas de 2 MB: si se pasa, se recomprime. */
+    let calidad = 4;
+    while (fs.existsSync(salida) && fs.statSync(salida).size > 2 * 1024 * 1024 && calidad <= 12) {
+        await ffmpeg(['-i', salida, '-q:v', String(calidad), '-y', salida + '.tmp.jpg'], { onLog });
+        fs.renameSync(salida + '.tmp.jpg', salida);
+        calidad += 3;
+    }
+    return salida;
+}
+
+/* --------------------------------------------------------- audio a mp3 -- */
+
+async function toMp3(inFile, outFile, { bitrate = '192k', onLog } = {}) {
+    await ffmpeg(['-i', inFile, '-c:a', 'libmp3lame', '-b:a', bitrate, '-ar', '44100', '-ac', '2', outFile], { onLog });
+    return outFile;
+}
+
+module.exports = {
+    FFMPEG,
+    FFPROBE,
+    FORMATOS,
+    formatosDe,
+    fitFilter,
+    decideFit,
+    probeAspect,
+    ffmpeg,
+    probeDuration,
+    checkTools,
+    cameraMove,
+    renderShotVideo,
+    renderShotAudio,
+    concatFiles,
+    concatAudio,
+    miniaturaConTexto,
+    mixAudio,
+    buildTitlesAss,
+    buildNarrationSrt,
+    muxFinal,
+    toMp3,
+};

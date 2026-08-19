@@ -1,0 +1,311 @@
+<div align="center">
+
+# 🎬 Generador de Contenido
+
+**Del libro (o de una idea) al vídeo de YouTube terminado, sin abrir un editor de vídeo.**
+
+[![Licencia: AFL-3.0](https://img.shields.io/badge/Licencia-AFL--3.0-blue.svg)](LICENSE)
+[![Node.js](https://img.shields.io/badge/Node.js-%E2%89%A518.17-339933?logo=node.js&logoColor=white)](https://nodejs.org)
+[![Windows](https://img.shields.io/badge/Windows-10%20%C2%B7%2011-0078D4?logo=windows&logoColor=white)](#instalación)
+[![Dependencias](https://img.shields.io/badge/dependencias-3-brightgreen.svg)](#cómo-está-hecho)
+[![Local](https://img.shields.io/badge/tus%20claves-nunca%20salen%20de%20tu%20PC-success.svg)](#privacidad)
+
+Escribe los guiones con IA, genera las imágenes, clona tu voz, y monta el episodio en MP4
+con rótulos, subtítulos y capítulos. Todo en tu ordenador.
+
+[Instalación](#instalación) · [Cómo funciona](#cómo-funciona) · [IAs que conecta](#ias-que-conecta) · [Documentación](#documentación)
+
+</div>
+
+---
+
+## Qué es
+
+Una aplicación local (servidor Node + interfaz web) que cubre **toda la cadena de producción** de un canal de YouTube o un podcast:
+
+```
+     un libro · un PDF · un EPUB · un artículo · o solo un tema
+                              ↓
+                    ✍️  la IA escribe los guiones
+              (vídeo + podcast + prompts de imagen y vídeo + biblia)
+                              ↓
+        🖼️ imágenes    🔊 tu voz clonada    🎬 clips    🎵 música
+                              ↓
+              🎞️  MP4 montado + SRT + capítulos de YouTube
+```
+
+No es un generador de vídeos de un clic. Es un **estudio**: en cada paso decides tú —eliges qué imagen de las tres que te propone, editas el prompt, regeneras lo que no te convence— pero no tocas una línea de tiempo ni ajustas un fotograma.
+
+## La idea que lo hace funcionar
+
+**La duración de cada plano la fija la locución.** El narrador tarda 43 segundos en decir su párrafo → ese plano dura 43 segundos más los silencios de entrada y salida. No hay que cuadrar nada a mano, y no se desincroniza: el desfase medido en un episodio de 7 minutos y medio es de **46 milisegundos**.
+
+Y si no generas vídeo (que es, con diferencia, lo más caro), los planos **no se quedan quietos**: se les aplica un Ken Burns que lee la indicación de cámara del propio guion — «dolly-in» hace un acercamiento, «paneo de izquierda a derecha» un barrido, «tilt ascendente» sube. Gratis, y con el acabado de un documental de toda la vida.
+
+---
+
+## Instalación
+
+### Opción A — Aplicación de Windows (recomendado)
+
+> **Aún no hay binarios publicados en este repositorio.** Mientras tanto ve a la
+> [Opción B](#opción-b--desde-el-código): con `npm install && npm run build` tienes los tres
+> ficheros de abajo en `dist/` en un par de minutos.
+
+Cuando se publiquen [Releases](../../releases), serán estos tres formatos:
+
+| Fichero | Qué es |
+|---|---|
+| `GeneradorContenido-1.0.0-x64.exe` | **Instalador.** Acceso directo en escritorio y menú Inicio. |
+| `GeneradorContenido-portable-1.0.0.exe` | **Portable.** Un solo fichero, no instala nada. |
+| `GeneradorContenido-1.0.0-x64.zip` | **Carpeta comprimida.** Descomprime y ejecuta `Generador de Contenido.exe`. **La opción que menos problemas da con los antivirus** (ver abajo). |
+
+Es una aplicación de escritorio normal: **su propia ventana, su icono y su menú**. Sin consola negra, sin navegador y sin escribir ninguna dirección. Node.js y ffmpeg van dentro.
+
+> Windows SmartScreen avisará de que el programa no está firmado digitalmente (una firma cuesta cientos de euros al año). Pulsa **Más información → Ejecutar de todas formas**.
+
+#### Si tu antivirus lo marca como amenaza
+
+**Es un falso positivo, y aquí está la comprobación, no la promesa.** ESET, por ejemplo, borra el instalador y el portable acusándolos de `Backdoor.PHP/Webshell.NBV`.
+
+Qué se comprobó en la máquina donde pasó, con el escáner de línea de comandos del propio ESET (`ecls.exe`):
+
+| Qué se escaneó | Resultado |
+|---|---|
+| Código fuente (`server/`, `public/`, `electron/`) — 39 ficheros | **0 detecciones** |
+| Build sin empaquetar (`win-unpacked`) — 77 ficheros, 610 objetos | **0 detecciones** |
+| Instalador, portable y ZIP recién generados | **0 detecciones** |
+| Búsqueda de `<?php`, `shell_exec`, `passthru(`, `base64_decode`, `eval($_` en el `.exe` y en el `app.asar` | **0 coincidencias** |
+| Ficheros `.php` dentro de lo que se empaqueta | **ninguno** |
+
+Es decir: el motor de firmas local dice que está limpio. El borrado venía con prefijo `@`, que en ESET marca **veredicto de LiveGrid (reputación en la nube)**, no de firma. Un ejecutable **autoextraíble, recién compilado y sin firmar** no tiene reputación, y el sistema lo agrupa con muestras maliciosas. El nombre «webshell» encaja con lo que el programa hace de verdad —levanta un servidor HTTP local y lanza `ffmpeg`—, que es también la definición técnica de un webshell.
+
+Qué puedes hacer, de menos a más:
+
+1. **Usa el ZIP.** No es autoextraíble, así que no dispara la heurística. Descomprime donde quieras y ejecuta el `.exe` de dentro.
+2. **Compílalo tú** (Opción B). Si no te fías de un binario, y haces bien, el código está entero aquí.
+3. **Añade una exclusión** para la carpeta del programa, si decides fiarte del binario.
+4. **Reporta el falso positivo** a tu antivirus. Con ESET: `samples@eset.com` con asunto *False Positive*, adjuntando el fichero en un ZIP con contraseña `infected` y el SHA-256. Suelen corregirlo en 24-48 h y beneficia a todo el mundo.
+
+La solución de fondo es un **certificado de firma de código** (200-400 €/año). Sin él, cualquier ejecutable nuevo de Windows arranca con reputación cero.
+
+### Opción B — Desde el código
+
+```bash
+git clone https://github.com/ecomyseo/generador-de-contenido.git
+cd generador-de-contenido
+npm install
+npm start          # abre la aplicación de escritorio
+```
+
+Requiere Node.js ≥ 18.17. `ffmpeg` se instala solo como dependencia npm.
+
+```bash
+npm run server     # solo el motor, para usarlo desde el navegador
+npm run doctor     # comprueba ffmpeg, claves y guiones
+npm run build      # genera el instalador y el portable en dist/
+```
+
+La misma interfaz sirve para los dos modos: dentro de la aplicación de escritorio usa los **diálogos nativos de Windows**; en el navegador cae a los del navegador.
+
+### Configurar las claves
+
+```bash
+copy .env.example .env      # en Linux o macOS: cp .env.example .env
+```
+
+Abre el `.env` y rellena **solo las que vayas a usar**: ninguna es obligatoria y el programa
+arranca sin ninguna. También se pueden pegar desde **Ajustes** dentro de la aplicación, sin
+tocar ficheros.
+
+`.env` está en el `.gitignore`. **Este repositorio no lleva ninguna clave**, y la API del
+programa nunca devuelve el valor de una clave: solo si existe o no.
+
+### Qué no viene en el repositorio, a propósito
+
+| Ruta | Por qué |
+|---|---|
+| `.env` | Claves de API. Copia `.env.example` y rellénalo tú. |
+| `data/` | Tus proyectos, tus ajustes y tus grabaciones de voz. Se crea sola al arrancar, con los valores por defecto de `server/config.js`. |
+| `output/` | Los MP4 montados. |
+| `media/` | Material generado. |
+| `dist/` | Compilados. Los genera `npm run build`. |
+
+Un clon recién hecho arranca y funciona: `npm install && npm start`, y a poner claves.
+
+
+---
+
+## Cómo funciona
+
+### 1 · Crear la serie
+
+Pestaña **Crear**. Eliges de dónde sale el contenido:
+
+| Fuente | Qué hace |
+|---|---|
+| **Un tema** | La IA escribe la serie desde su propio conocimiento |
+| **Un fichero** | PDF, DOCX, EPUB, TXT, MD, HTML, RTF |
+| **Texto pegado** | Un artículo, unas notas, un capítulo |
+| **Una dirección web** | Blog, ficha de producto, artículo. Se limpia el menú y los banners… **y se usan las fotos de la propia página** |
+| **Una carpeta de módulo** | Lee la documentación de un programa y escribe su vídeo de ayuda |
+
+Y qué quieres que sea: **documental**, **vídeo de YouTube**, **videoensayo**, **podcast narrativo**, **curso**, **vídeo corto vertical** (TikTok · Reels · Shorts), **vídeo de producto**, **manual de un programa** o **ficción sonora**. Más el número de episodios, la duración, el idioma, el público y el tono.
+
+**Cada formato se autoconfigura**: orientación, resolución, duración típica, subtítulos y ritmo de corte. La duración se pide en **segundos**, y el programa calcula cuántas palabras caben de verdad —descontando el silencio de cada corte— para que un TikTok de 21 s dure 21 s y no 31.
+
+#### Las fotos salen de la web, no de la IA
+
+Cuando la fuente es una URL, los planos usan las **fotos reales de esa página**. Para una ficha de producto es la diferencia entre un vídeo que sirve y uno que no.
+
+Y antes de escribir nada, **la IA mira cada foto**. El texto alternativo suele estar vacío —en la prueba con Wikipedia lo estaba en las 22 imágenes—, así que sin verlas escribiría a ciegas. Con visión sabe que la foto 4 es *«un científico con bata blanca examinando una placa de Petri»*, elige cuál va en cada plano y **narra lo que se ve en ella**. Lo que la vista reconoce como logo o banner se descarta. Solo lo que no existe en la página se genera con IA.
+
+La IA genera el kit completo:
+
+```
+00_README_KIT.md          índice
+01_GUION_YOUTUBE.md       guion de vídeo con marcadores
+02_GUION_PODCAST.md       versión sonora
+03_PROMPTS_IMAGENES.md    prompts de imagen por plano
+04_PROMPTS_VIDEOS.md      prompts de vídeo + movimiento de cámara
+05_BIBLIA_PRODUCCION.md   tono, estilo, voz, música, pipeline
+```
+
+Un libro entero no se manda de golpe: se resume por partes, luego se diseña la escaleta, y después se escribe episodio a episodio. Los PDF se envían tal cual al modelo (Gemini y Claude los leen mejor que cualquier extractor).
+
+> **Ya tienes tus guiones escritos?** Perfecto. Ponlos en el formato de marcadores (`[VOZ]`, `[IMAGEN IA]`, `[RÓTULO]`, `[MÚSICA]`, `[ESCENA]`) y pulsa *Importar*. El generador es opcional.
+
+### 2 · Tu voz
+
+Pestaña **Mi voz**. Grabas cinco párrafos desde el navegador —están escritos a propósito para cubrir registros distintos: narración neutra, preguntas, cifras, tensión y cierre cálido— y el programa crea una **voz clonada tuya** en ElevenLabs que locuta toda la serie.
+
+Con 60 segundos funciona; con 2–3 minutos queda notablemente mejor.
+
+### 3 · Producir
+
+Pestaña **Editor**. Los botones van numerados en el orden correcto:
+
+```
+1 · Imágenes → 1b · Ampliar (Magnific) → 2 · Voz → 3 · Animar → 4 · Música → 5 · MONTAR
+```
+
+- **Imágenes** — 3 variantes por plano; eliges la que quieras con un clic.
+- **Ampliar** — Magnific Upscaler. Importa más de lo que parece: el Ken Burns hace zoom sobre la imagen fija, y sin resolución de sobra ese zoom se ve blando. También hay **reiluminar** e **igualar estilo** (impone el look de un plano aprobado sobre el resto, para que la serie case).
+- **Voz** — locuta cada plano. Aquí es donde se fija el ritmo real del episodio.
+- **Animar** — *opcional*. Convierte la imagen en un clip de 5–8 s.
+- **Música** — lecho instrumental que baja solo cuando habla el narrador (*ducking* por cadena lateral).
+- **Montar** — MP4 1920×1080 + `.srt` + capítulos + `.ass` de rótulos.
+
+---
+
+## IAs que conecta
+
+| Tarea | Proveedores | Recomendado |
+|---|---|---|
+| **Guiones y prompts** | Claude · Gemini · OpenAI | Claude |
+| **Imágenes** | Gemini · Freepik (Mystic) · fal.ai (Flux) · Replicate · OpenAI | Gemini |
+| **Ampliar / reiluminar / estilo** | **Magnific** (Freepik) | Magnific |
+| **Vídeo** | Gemini (Veo) · fal.ai (Kling) · Replicate · Freepik | según presupuesto |
+| **Voz y clonado** | **ElevenLabs** · OpenAI TTS · Gemini TTS | ElevenLabs |
+| **Música** | ElevenLabs Music · Replicate · fal.ai | ElevenLabs |
+
+Se elige proveedor **por tarea** en Ajustes. **Ninguna clave es obligatoria**: funciona con las que tengas. Las claves viven en un `.env` local y no salen de tu ordenador.
+
+Los nombres de modelo y las rutas de API son **campos de texto editables**. Cuando un proveedor renombra un modelo o mueve un endpoint —y lo hacen a menudo— se corrige en Ajustes sin tocar el código.
+
+---
+
+## Cuánto cuesta
+
+Para una serie de 10 episodios:
+
+| Concepto | Coste orientativo |
+|---|---|
+| Guiones (IA de texto) | céntimos |
+| Imágenes (3 variantes × ~8 planos × 10 eps) | unos pocos euros |
+| Voz en off + clonado | plan mensual de ElevenLabs (~5–22 €) |
+| Música | céntimos |
+| **Vídeo generativo** | **decenas de euros por episodio** |
+
+> El vídeo cuesta más que todo lo demás junto. **Monta primero con Ken Burns, míralo, y anima solo los 2–3 planos que de verdad lo pidan.** El tráiler es donde mejor se aprovecha.
+
+Pon límites de gasto en la consola de cada proveedor. Es la única red de seguridad real.
+
+---
+
+## Documentación
+
+| Documento | Para quién |
+|---|---|
+| [Manual de usuario](docs/01_MANUAL_USUARIO.md) | De cero a episodio publicado |
+| [Documentación técnica](docs/02_DOC_TECNICA.md) | Arquitectura, API, motor de montaje |
+| [Guía de IAs y altas](docs/03_GUIA_IAS_Y_ALTAS.md) | Qué contratar y cómo registrarse |
+
+---
+
+## Cómo está hecho
+
+```
+server/
+  index.js       arranque Express
+  config.js      .env + ajustes + rutas (modo desarrollo y modo .exe)
+  generator.js   fuente → escaleta → guiones (el kit completo)
+  extract.js     PDF/DOCX/EPUB/TXT → texto (lector ZIP propio, sin dependencias)
+  web-read.js    una URL → Markdown limpio, con sus imágenes reales
+  parser.js      markdown con marcadores → episodios y planos
+  project.js     estado en disco, multi-proyecto, gestión de material
+  studio.js      operaciones de producción y orquestación del montaje
+  ffmpeg.js      Ken Burns, concatenado, mezcla con ducking, rótulos ASS, SRT
+  voices.js      grabación, limpieza de audio y clonado de voz
+  jobs.js        cola en segundo plano con progreso por SSE
+  routes.js      API HTTP
+  providers/     gemini · claude · openai · elevenlabs · freepik · fal · replicate
+public/          interfaz (HTML + JS sin framework, sin build)
+```
+
+Tres dependencias: `express`, `ffmpeg-static`, `ffprobe-static`. Nada más.
+
+**Añadir un proveedor** = un fichero en `providers/` que exporte `{id, name, caps, ...métodos}` y una línea en el registro.
+
+## Pruebas
+
+```bash
+npm run doctor            # entorno, claves y parseo de guiones
+node test-render.js 1     # monta un episodio con material sintético, sin gastar API
+```
+
+`test-render.js` fabrica imágenes y locuciones con ffmpeg, monta el episodio completo y **falla si el desfase de sincronía supera 0,5 s**. Es la prueba de regresión del motor de montaje.
+
+## Privacidad
+
+- El servidor escucha solo en `127.0.0.1`. No es accesible desde la red.
+- Las claves están en `.env` (en `.gitignore`). La API nunca devuelve su valor, solo si existe.
+- **Nada se ejecuta solo.** No hay tareas programadas ni reprocesado automático: cada llamada de pago sale de un clic tuyo.
+- Tus grabaciones de voz se quedan en `data/voz/`. Solo se envían a ElevenLabs cuando pulsas *Crear mi voz clonada*.
+
+---
+
+## Contribuir
+
+Los fallos y las ideas van a [Issues](../../issues); hay plantilla para cada cosa.
+
+Si mandas un *pull request*:
+
+- **Sin dependencias nuevas.** Son tres a propósito, y la gracia está justo ahí. Si algo se
+  puede hacer con el Node de serie, se hace con el Node de serie.
+- **Un proveedor nuevo** = un fichero en `server/providers/` que exporte
+  `{ id, name, caps, ...métodos }`, más una línea en el registro de `providers/index.js`.
+  No hay que tocar nada más.
+- **Antes de abrir el PR**, pasa las dos pruebas:
+  ```bash
+  npm run doctor
+  node test-render.js 1
+  ```
+  La segunda falla sola si el desfase de sincronía se pasa de 0,5 s.
+- **Nunca subas un `.env`**, ni una clave, ni una ruta tuya de disco.
+
+## Licencia
+
+[AFL-3.0](LICENSE) · *Ecom Experts*
+
+Las herramientas de IA que conecta tienen sus propios términos y precios. Este programa no incluye ninguna clave ni crédito.

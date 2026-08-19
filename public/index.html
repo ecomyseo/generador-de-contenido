@@ -1,0 +1,548 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Generador de Contenido — video, podcast y tutoriales con IA</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand"><b>GENERADOR DE CONTENIDO</b> <span id="projName">— sin proyecto</span></div>
+  <nav class="tabs">
+    <button data-view="create">Crear</button>
+    <button data-view="episodes" class="active">Episodios</button>
+    <button data-view="editor">Editor</button>
+    <button data-view="voice">Mi voz</button>
+    <button data-view="jobs">Trabajos <span id="jobCount" class="pill">0</span></button>
+    <button data-view="output">Entregas</button>
+    <button data-view="settings">Ajustes</button>
+    <button data-view="help">Ayuda</button>
+  </nav>
+</header>
+
+<main>
+
+  <!-- =============================================================== CREAR -->
+  <section class="view" id="view-create">
+    <h2>Crear una serie nueva</h2>
+    <p class="sub">Dale un libro, un PDF, un articulo o simplemente un tema, y la IA escribe los guiones completos: video, podcast, prompts de imagen y de video, y biblia de produccion.</p>
+
+    <div class="panel">
+      <h3 style="margin-top:0">1 · De donde sale el contenido</h3>
+      <div class="row" style="margin-bottom:14px">
+        <button class="src-btn active" data-src="topic">Un tema</button>
+        <button class="src-btn" data-src="file">Un fichero (PDF, DOCX, EPUB, TXT)</button>
+        <button class="src-btn" data-src="text">Texto pegado</button>
+        <button class="src-btn" data-src="url">Una pagina web</button>
+        <button class="src-btn" data-src="module">Un modulo de codigo</button>
+      </div>
+
+      <div id="srcTopic">
+        <label class="field"><span>Sobre que quieres la serie</span>
+          <textarea id="cTopic" rows="3" placeholder="Ej.: la historia de la penicilina, desde el accidente de Fleming hasta la produccion masiva en la Segunda Guerra Mundial"></textarea>
+          <span class="hint">Cuanto mas concreto, mejor sale. La IA usa su propio conocimiento del tema.</span>
+        </label>
+      </div>
+
+      <div id="srcFile" style="display:none">
+        <div class="row">
+          <button id="btnPickSource">Elegir fichero…</button>
+          <span id="srcFileName" class="pill">ninguno</span>
+        </div>
+        <p class="hint" style="margin-top:8px">PDF, DOCX, EPUB, TXT, MD, HTML o RTF. Los PDF se envian tal cual a la IA (Gemini y Claude los leen mejor que cualquier extractor). Un libro entero se resume por partes antes de escribir.</p>
+      </div>
+
+      <div id="srcUrl" style="display:none">
+        <label class="field"><span>Direccion o direcciones (una por linea)</span>
+          <textarea id="cUrls" rows="3" placeholder="https://tutienda.com/producto/zapatillas-running&#10;https://tublog.com/articulo"></textarea>
+          <span class="hint">Vale un articulo de blog, una ficha de producto, una pagina de tienda o cualquier pagina con texto. Se limpia el menu, las cookies y el pie, y se queda solo con el contenido. De las tiendas saca ademas precio, marca, disponibilidad y valoraciones si estan publicados.</span>
+        </label>
+        <div class="row">
+          <button id="btnLeerUrl">Leer y previsualizar</button>
+          <span class="hint">Comprueba antes de gastar en la IA que se ha leido bien.</span>
+        </div>
+        <div id="urlInfo"></div>
+      </div>
+
+      <div id="srcModule" style="display:none">
+        <div class="row">
+          <button id="btnPickModule">Elegir la carpeta del modulo…</button>
+          <span id="modPath" class="mono" style="color:var(--gold)"></span>
+        </div>
+        <p class="hint" style="margin-top:8px">Apunta a la carpeta raiz del modulo (la que contiene el <span class="mono">.php</span> principal y <span class="mono">docs/</span>). Se leen la documentacion, las pantallas de administracion, los hooks y las opciones de configuracion. La IA escribe un video de ayuda paso a paso y te pide las CAPTURAS que tienes que hacer.</p>
+        <div id="modInfo"></div>
+      </div>
+
+      <div id="srcText" style="display:none">
+        <label class="field"><span>Pega aqui el texto</span>
+          <textarea id="cText" rows="10" placeholder="Pega el articulo, el capitulo, las notas…"></textarea>
+        </label>
+      </div>
+    </div>
+
+    <div class="panel">
+      <h3 style="margin-top:0">2 · Que quieres que sea</h3>
+      <div class="grid-3">
+        <label class="field"><span>Formato</span><select id="cFormat"></select><span class="hint" id="formatoNota"></span></label>
+        <label class="field"><span>Numero de episodios</span><input type="number" id="cEpisodes" min="1" max="30" value="6"></label>
+        <label class="field"><span>Duracion de cada pieza</span>
+          <select id="cDuracion"></select>
+          <span class="hint" id="duracionNota"></span>
+        </label>
+        <label class="field"><span>Idioma principal</span>
+          <select id="cIdiomaPrincipal"></select>
+          <span class="hint">En este idioma ESCRIBE la IA el guion. Es el que manda: los demas se traducen a partir de el.</span>
+        </label>
+        <label class="field"><span>Publico</span><input type="text" id="cAudience" placeholder="Ej.: curiosos sin formacion previa"></label>
+        <label class="field"><span>Tono</span><input type="text" id="cTone" placeholder="Ej.: serio pero cercano, sin solemnidad"></label>
+      </div>
+      <label class="field"><span>Idiomas adicionales</span>
+        <div id="cIdiomasExtra" class="row" style="flex-wrap:wrap;gap:6px"></div>
+        <span class="hint">Se traduce el TEXTO de todos los episodios nada mas crear el proyecto (traducir es barato).
+          La voz y el video de cada idioma se generan despues, cuando tu lo pidas, porque eso si cuesta.</span>
+      </label>
+      <label class="field" style="margin-top:6px">
+        <label style="font-size:12px;color:var(--text-dim)"><input type="checkbox" id="cSiemprePodcast" style="width:auto"> Generar SIEMPRE tambien el guion de podcast</label>
+        <span class="hint">Aunque el formato elegido sea de video. La version sonora se escribe aparte, sin depender de la imagen.</span>
+      </label>
+
+      <!-- Reparto: quien habla en la serie -->
+      <div class="field" style="margin-top:10px;border-top:1px solid var(--line);padding-top:10px">
+        <span>Personajes que hablan (opcional)</span>
+        <span class="hint">Para entrevistas, podcasts a varias voces, ficcion sonora o audiolibros con dialogo.
+          Cada personaje se locuta con SU voz. El narrador existe siempre y no hace falta anadirlo.</span>
+        <div id="cPersonajes" style="margin-top:8px"></div>
+        <div class="row" style="margin-top:6px">
+          <button id="btnAddPersonaje" class="small">+ Anadir personaje</button>
+          <button id="btnPlantillaEntrevista" class="small" title="Entrevistador + entrevistado, listos">Plantilla: entrevista</button>
+          <button id="btnPlantillaTertulia" class="small" title="Presentador + 2 invitados">Plantilla: tertulia</button>
+          <label style="font-size:12px;color:var(--text-dim)">
+            <input type="checkbox" id="cDetectarPersonajes" checked style="width:auto">
+            Detectar personajes solo si el material es un libro con dialogo
+          </label>
+        </div>
+      </div>
+
+      <!-- Documentacion e imagenes reales -->
+      <div class="field" style="margin-top:10px;border-top:1px solid var(--line);padding-top:10px">
+        <span>Documentacion e imagenes</span>
+        <div class="row" style="flex-wrap:wrap;gap:14px;margin-top:6px">
+          <label style="font-size:12px;color:var(--text-dim)">
+            <input type="checkbox" id="cInvestigar" style="width:auto">
+            Documentarse antes de escribir
+          </label>
+          <label style="font-size:12px;color:var(--text-dim)">
+            <input type="checkbox" id="cBuscarImagenes" style="width:auto">
+            Buscar imagenes REALES con licencia
+          </label>
+          <label style="font-size:12px;color:var(--text-dim);display:flex;align-items:center;gap:6px">
+            Cuantas
+            <input type="number" id="cMaxImagenes" min="5" max="120" value="40" style="width:70px">
+          </label>
+        </div>
+        <span class="hint">
+          <b>Documentarse</b>: la IA reune hechos, fechas y cifras del tema — y sobre todo lo que
+          <b>no</b> se sabe con certeza, para que el guion no lo afirme como si fuera un hecho.<br>
+          <b>Imagenes reales</b>: se buscan en Wikimedia Commons y Openverse, con autor y licencia
+          anotados. Es lo que salva un podcast largo: veinte minutos con cuatro imagenes generadas
+          se ven pobrisimos.
+        </span>
+      </div>
+      <label class="field"><span>Instrucciones extra (opcional)</span>
+        <textarea id="cNotes" rows="2" placeholder="Ej.: que cada episodio empiece con una historia personal; evitar tecnicismos; citar siempre las fuentes"></textarea>
+      </label>
+      <label class="field"><span>Titulo provisional (opcional)</span><input type="text" id="cTitle" placeholder="Se lo inventa la IA si lo dejas vacio"></label>
+    </div>
+
+    <div class="row">
+      <button class="primary" id="btnCreate">Generar los guiones</button>
+      <span class="hint">Tarda unos minutos: una llamada para la escaleta y otra por episodio. Sigue el avance en Trabajos.</span>
+    </div>
+
+    <h3>Mis series</h3>
+    <div id="projectList"></div>
+
+    <h3>Llevarte los proyectos a otro ordenador</h3>
+    <div class="panel">
+      <p class="hint" style="margin-bottom:14px">
+        Exporta un proyecto a un solo fichero <span class="mono">.gcproj</span> y abrelo en el otro equipo.
+        Se conserva exactamente por donde ibas: la imagen elegida de cada plano, las locuciones hechas,
+        los prompts que hayas retocado y los planos fijados.
+        <b>Las claves de API NO viajan dentro</b>: esas se quedan en cada ordenador.
+      </p>
+      <div class="row" style="margin-bottom:14px">
+        <button class="primary" id="btnImportProject">Importar un proyecto…</button>
+        <span class="hint">Abre un <span class="mono">.gcproj</span> que traigas de otro ordenador. Entra como serie nueva, sin pisar nada.</span>
+      </div>
+      <div id="exportList"></div>
+    </div>
+  </section>
+
+  <!-- ================================================================= VOZ -->
+  <section class="view" id="view-voice">
+    <h2>Mi voz</h2>
+    <p class="sub">Graba estos parrafos y el programa creara una voz clonada tuya en ElevenLabs para locutar toda la serie.</p>
+
+    <div class="panel">
+      <div class="row">
+        <strong style="font-size:13px">Grabado:</strong>
+        <span id="vTotal" class="pill">0 s</span>
+        <div class="bar" style="flex:1;margin:0"><i id="vBar" style="width:0%"></i></div>
+        <span class="hint">Objetivo: 150 s · Minimo: 60 s</span>
+      </div>
+      <p class="hint" style="margin-top:10px">
+        Consejos: sitio silencioso, microfono a un palmo, lee con naturalidad y <b>con la entonacion que quieres para tus videos</b>.
+        Los cinco parrafos cubren registros distintos a proposito; leerlos todos mejora mucho el resultado.
+      </p>
+    </div>
+
+    <div id="voiceScript"></div>
+
+    <div class="panel">
+      <h3 style="margin-top:0">Crear la voz</h3>
+      <div class="row">
+        <input type="text" id="vName" placeholder="Nombre de la voz (ej.: Narrador principal)" style="max-width:320px">
+        <button class="primary" id="btnClone">Crear mi voz clonada</button>
+      </div>
+      <p class="hint" style="margin-top:8px">Necesita ElevenLabs con plan de pago (desde ~5 EUR/mes). Al terminar se selecciona automaticamente como voz del narrador.</p>
+      <div id="clonedList"></div>
+    </div>
+  </section>
+
+  <!-- ============================================================ EPISODIOS -->
+  <section class="view active" id="view-episodes">
+    <h2>Episodios</h2>
+    <p class="sub">Cada tarjeta es un episodio del guion. Pulsa para abrir el editor de planos.</p>
+    <div class="row" style="margin-bottom:16px">
+      <button class="primary" id="btnImport">Importar / recargar guion</button>
+      <button id="btnImportarKit">Importar kit de otra IA…</button>
+      <button id="btnFindContent">Buscar contenido…</button>
+      <button id="btnOpenAssets">Abrir carpeta de material</button>
+      <button id="btnProducirSerie" title="Genera imagenes, voz y montaje de TODOS los episodios">Producir toda la serie…</button>
+      <button id="btnCerrarProyecto" class="danger">Cerrar proyecto</button>
+      <span class="spacer"></span>
+      <span id="cacheVoz" class="mono" style="color:var(--text-dim)"></span>
+      <span id="gastoHoy" class="mono" style="color:var(--text-dim)"></span>
+      <span id="envStatus" class="mono"></span>
+    </div>
+
+    <div class="panel" id="kitPanel" style="display:none">
+      <h3 style="margin-top:0">Importar un kit de guiones ya escrito</h3>
+      <p class="hint" style="margin-bottom:12px">
+        Para guiones que vienen de fuera: escritos con otra IA, a mano, o de una temporada anterior.
+        <b>No genera nada ni gasta un céntimo</b> — solo lee los <span class="mono">.md</span> y crea el proyecto.
+        Acepta tanto los ficheros sueltos con el nombre de siempre como kits repartidos en subcarpetas
+        (<span class="mono">01_YOUTUBE/</span>, <span class="mono">02_PODCAST/</span>…) y con sufijo de
+        temporada (<span class="mono">01_GUION_YOUTUBE_T2.md</span>).
+      </p>
+      <div class="row">
+        <button id="btnKitCarpeta">Elegir la carpeta del kit…</button>
+        <span id="kitRuta" class="mono" style="color:var(--gold);flex:1"></span>
+      </div>
+      <div class="row" style="margin-top:8px">
+        <label class="field" style="flex:1"><span>Nombre del proyecto (opcional)</span>
+          <input type="text" id="kitNombre" placeholder="Se coge del propio guion si lo dejas vacio"></label>
+      </div>
+      <div class="row" style="margin-top:8px;align-items:flex-end">
+        <label class="field" style="flex:2"><span>Dónde va</span>
+          <select id="kitModo">
+            <option value="anadir">Añadir al proyecto abierto (episodio nuevo)</option>
+            <option value="nuevo">Empezar un proyecto nuevo</option>
+          </select></label>
+        <label class="field" style="width:190px"><span>Nº de episodio</span>
+          <input type="number" id="kitEpisodio" min="1" max="300" placeholder="automático"></label>
+      </div>
+      <p class="hint" id="kitModoAyuda" style="margin:6px 0 0">
+        Se <b>añade</b> al proyecto que tengas abierto. El número se saca del nombre de la carpeta
+        (<span class="mono">EP02</span>, <span class="mono">T2E05</span>, <span class="mono">capitulo-3</span>);
+        si no hay pista, va detrás del último. Para empezar de cero, usa <b>Cerrar proyecto</b> antes
+        o elige «Empezar un proyecto nuevo».
+      </p>
+      <div class="row" style="margin-top:8px">
+        <button id="btnKitVer">Ver qué contiene</button>
+        <button class="primary" id="btnKitImportar" disabled>Importar</button>
+        <button class="ghost small" id="btnKitCerrar">Cerrar</button>
+      </div>
+      <div id="kitInfo" style="margin-top:12px"></div>
+    </div>
+
+    <div class="panel" id="seriePanel" style="display:none">
+      <h3 style="margin-top:0">Producir toda la serie</h3>
+      <p class="hint" style="margin-bottom:12px">Encola todos los episodios de una vez. Un episodio que
+        falle no tumba la serie: se anota y se sigue. Si se llega al tope de gasto, se para todo.</p>
+      <div class="row" style="flex-wrap:wrap;gap:14px">
+        <label class="chip" style="cursor:pointer"><input type="checkbox" data-serie="images" checked style="width:auto"> Imágenes</label>
+        <label class="chip" style="cursor:pointer"><input type="checkbox" data-serie="voice" checked style="width:auto"> Locución</label>
+        <label class="chip" style="cursor:pointer"><input type="checkbox" data-serie="music" style="width:auto"> Música</label>
+        <label class="chip" style="cursor:pointer"><input type="checkbox" data-serie="render" checked style="width:auto"> Montaje</label>
+        <label class="chip" style="cursor:pointer"><input type="checkbox" data-serie="podcast" style="width:auto"> Podcast</label>
+      </div>
+      <div id="seriePresupuesto" class="hint" style="margin-top:10px"></div>
+      <div class="row" style="margin-top:10px">
+        <button class="primary danger" id="btnSerieGo">Producir la serie entera</button>
+        <button class="ghost small" id="btnSerieCerrar">Cerrar</button>
+      </div>
+    </div>
+
+    <div class="panel" id="findPanel" style="display:none">
+      <h3 style="margin-top:0">Buscar contenido</h3>
+      <p class="hint" style="margin-bottom:12px">Localiza guiones que ya tengas en el equipo. Se buscan carpetas con ficheros que lleven los marcadores del programa (<span class="mono">[VOZ]</span>, <span class="mono">[IMAGEN IA]</span>…).</p>
+      <div class="row">
+        <button id="btnScanAuto">Buscar en mis carpetas</button>
+        <button id="btnScanFolder">Buscar en una carpeta concreta…</button>
+        <button class="ghost small" id="btnCloseFind">Cerrar</button>
+      </div>
+      <div class="row" style="margin-top:10px">
+        <span class="hint">Carpeta actual:</span>
+        <span class="mono" id="currentSource" style="color:var(--gold)"></span>
+      </div>
+      <div id="scanResults"></div>
+    </div>
+
+    <div class="ep-grid" id="epGrid"></div>
+  </section>
+
+  <!-- =============================================================== EDITOR -->
+  <section class="view" id="view-editor">
+    <div class="row">
+      <button class="ghost small" id="btnBack">&larr; Episodios</button>
+      <select id="epSelect" style="width:auto;min-width:320px"></select>
+      <span class="spacer"></span>
+      <span id="epDuration" class="pill"></span>
+    </div>
+
+    <h2 id="epTitle" style="margin-top:14px">—</h2>
+    <p class="sub" id="epSubtitle"></p>
+
+    <!-- Barra de idiomas del episodio. Cambiar el idioma cambia TODO lo que se
+         ve debajo: narracion, rotulos, titulo y locucion. -->
+    <div class="panel" id="panelIdiomas" style="display:none">
+      <div class="row" style="align-items:center">
+        <strong style="font-size:13px">Idioma:</strong>
+        <div id="barraIdiomas" class="row" style="flex-wrap:wrap;gap:6px"></div>
+        <span class="spacer"></span>
+        <button id="btnTraducirEp" class="small">Traducir este episodio</button>
+        <button id="btnTraducirTodos" class="small">Traducir a todos los idiomas</button>
+        <button id="btnGestionIdiomas" class="small">Idiomas del proyecto…</button>
+      </div>
+      <div id="idiomasNota" class="hint" style="margin-top:6px"></div>
+      <div id="cajaIdiomas" style="display:none;margin-top:10px"></div>
+    </div>
+
+    <div class="panel">
+      <div class="row">
+        <strong style="font-size:13px">Producir todo el episodio:</strong>
+        <button data-batch="images">1 · Imagenes que falten</button>
+        <button data-batch="upscale" title="Magnific Upscaler sobre las imagenes elegidas">1b · Ampliar (Magnific)</button>
+        <button data-batch="voice">2 · Voz que falte</button>
+        <button data-batch="video">3 · Animar planos</button>
+        <button id="btnMusic">4 · Musica</button>
+        <button class="primary" id="btnRender">5 · MONTAR EPISODIO</button>
+        <span class="spacer"></span>
+        <button id="btnPodcast">Exportar podcast</button>
+        <button id="btnYtMeta">Titulo y descripcion</button>
+      </div>
+      <div class="row" style="margin-top:10px">
+        <label style="font-size:12px;color:var(--text-dim)"><input type="checkbox" id="chkOnlyMissing" checked style="width:auto"> Solo lo que falte</label>
+        <label style="font-size:12px;color:var(--text-dim)"><input type="checkbox" id="chkBurnTitles" checked style="width:auto"> Quemar rotulos</label>
+        <label style="font-size:12px;color:var(--text-dim)"><input type="checkbox" id="chkBurnSubs" style="width:auto"> Quemar subtitulos</label>
+        <label style="font-size:12px;color:var(--text-dim);display:flex;align-items:center;gap:6px">
+          Formato del episodio
+          <select id="selOrientacion" style="width:auto;font-size:12px;padding:3px 6px"
+                  title="Solo para ESTE montaje. En blanco usa el formato propio de esta serie, que se fijo al crearla.">
+            <option value="">(el de esta serie)</option>
+            <option value="horizontal">Horizontal 16:9 — YouTube</option>
+            <option value="vertical">Vertical 9:16 — TikTok, Reels, Shorts</option>
+            <option value="cuadrado">Cuadrado 1:1 — Instagram</option>
+            <option value="both">Los dos: horizontal + vertical</option>
+            <option value="todos">Los tres formatos</option>
+          </select>
+        </label>
+        <span class="spacer"></span>
+        <span class="mono" style="color:var(--text-dim)" id="epStats"></span>
+      </div>
+
+      <!-- Acciones sobre el episodio entero -->
+      <div class="row" style="margin-top:10px;border-top:1px solid var(--line);padding-top:10px">
+        <strong style="font-size:13px">Episodio completo:</strong>
+        <button id="btnAmpliar" title="Escribe planos NUEVOS al final, continuando la historia">Ampliar episodio…</button>
+        <button id="btnRegenerar" title="Rehace imagenes, voz y montaje de una pasada">Rehacer todo el episodio…</button>
+        <button id="btnMarcaAgua" title="Logotipo o marca de agua que se quema en el video">Marca de agua…</button>
+        <button id="btnReparto" title="Quien habla y con que voz">Reparto de voces…</button>
+        <button id="btnPresupuesto" title="Cuanto cuesta terminar lo que falta">Presupuesto</button>
+        <button id="btnMiniatura" title="Miniatura de YouTube generada con IA">Miniatura…</button>
+        <button id="btnSocial" title="Titulo, descripcion y hashtags por red social">Textos de publicacion…</button>
+        <button id="btnGanchos" title="Varios primeros planos para probar cual funciona">Ganchos alternativos…</button>
+        <button id="btnTranscripcion" title="Texto completo del episodio">Transcripcion…</button>
+        <button id="btnPodcastDoc" title="Convierte un documento o un texto en guion de podcast">Podcast desde documento…</button>
+      </div>
+      <div id="cajaEpisodio" style="display:none;margin-top:10px"></div>
+
+      <div class="timeline" id="timeline"></div>
+      <div id="musicBox"></div>
+      <div id="ytBox"></div>
+    </div>
+
+    <div id="shots"></div>
+  </section>
+
+  <!-- ============================================================= TRABAJOS -->
+  <section class="view" id="view-jobs">
+    <h2>Trabajos</h2>
+    <p class="sub">Generaciones y montajes en curso. Puedes seguir trabajando mientras corren.</p>
+    <div class="row" style="margin-bottom:14px">
+      <button id="btnClearJobs">Limpiar terminados</button>
+      <span class="spacer"></span>
+      <span class="mono" id="sseState" style="color:var(--text-dim)">conectando…</span>
+    </div>
+    <div id="jobList"></div>
+  </section>
+
+  <!-- ============================================================= ENTREGAS -->
+  <section class="view" id="view-output">
+    <h2>Entregas</h2>
+    <p class="sub">Los MP4, MP3, subtitulos y capitulos terminados, en la carpeta <span class="mono">output/</span>.</p>
+    <div class="row" style="margin-bottom:14px">
+      <button id="btnOpenOutput">Abrir carpeta</button>
+      <button id="btnRefreshOutput">Refrescar</button>
+    </div>
+    <div id="outputList"></div>
+  </section>
+
+  <!-- ============================================================== AJUSTES -->
+  <section class="view" id="view-settings">
+    <h2>Ajustes</h2>
+    <p class="sub">Claves de API, proveedores por tarea, estilo visual y parametros de montaje.</p>
+
+    <div class="panel">
+      <h3 style="margin-top:0">Claves de API</h3>
+      <p class="hint" style="margin-bottom:14px">Se guardan en el fichero <span class="mono">.env</span> de esta carpeta. Nunca salen de tu ordenador. En la pestana <b>Ayuda</b> tienes como darte de alta en cada servicio.</p>
+      <div id="keysBox" class="grid-2"></div>
+    </div>
+
+    <div class="panel">
+      <h3 style="margin-top:0">Que IA hace cada cosa</h3>
+      <div class="grid-3" id="providerBox"></div>
+    </div>
+
+    <div class="panel">
+      <h3 style="margin-top:0">Idiomas del audio y los subtitulos</h3>
+      <div id="langBox"></div>
+    </div>
+
+    <div class="panel">
+      <h3 style="margin-top:0">Tope de gasto</h3>
+      <div id="gastoBox"></div>
+    </div>
+
+    <div class="panel">
+      <h3 style="margin-top:0">Mantenimiento</h3>
+      <div class="row">
+        <button id="btnRecargarDatos">Recargar proyectos</button>
+        <button class="danger" id="btnReiniciar">Reiniciar el programa</button>
+      </div>
+      <p class="hint" style="margin-top:8px">
+        <b>Recargar proyectos</b> vuelve a leer la carpeta de datos sin cerrar nada: uselo si ha copiado
+        proyectos a mano o ha importado un <span class="mono">.gcproj</span> desde fuera y no aparece.<br>
+        <b>Reiniciar</b> cierra y vuelve a abrir el motor. Sirve cuando algo se ha quedado atascado.
+        No se pierde nada: todo esta guardado en disco.
+      </p>
+    </div>
+
+    <div class="panel">
+      <h3 style="margin-top:0">Voz en off</h3>
+      <div class="row" style="margin-bottom:12px">
+        <button id="btnLoadVoices">Cargar voces de ElevenLabs</button>
+        <select id="voiceSelect" style="max-width:380px"></select>
+        <audio id="voicePreview" controls style="height:32px"></audio>
+      </div>
+      <p class="hint" id="voiceNote" style="margin:-6px 0 12px"></p>
+      <details class="doc" style="margin-top:4px">
+        <summary>Permisos que necesita tu clave de ElevenLabs (leelo si algo falla)</summary>
+        <p class="hint" style="margin:8px 0">Al crear una clave, ElevenLabs deja <b>restringir</b> lo que puede hacer. Si la creaste restringida, activa estos interruptores en <a href="https://elevenlabs.io/app/settings/api-keys" target="_blank">Settings &rarr; API Keys</a> &rarr; el lapiz de tu clave &rarr; <b>Restrict Key</b>:</p>
+        <table class="files">
+          <tr><th>Para</th><th>Activa</th></tr>
+          <tr><td>Ver el catalogo de voces</td><td class="mono">Voices &rarr; Read</td></tr>
+          <tr><td><b>Clonar tu voz</b></td><td class="mono">Voices &rarr; Write</td></tr>
+          <tr><td><b>Locutar el guion</b></td><td class="mono">Text to Speech &rarr; Access</td></tr>
+          <tr><td>Musica de fondo</td><td class="mono">Music Generation &rarr; Access</td></tr>
+          <tr><td>Efectos de sonido (opcional)</td><td class="mono">Sound Effects &rarr; Access</td></tr>
+        </table>
+        <p class="hint" style="margin-top:8px">Si prefieres no complicarte: crea una clave nueva y <b>no restrinjas nada</b>.</p>
+      </details>
+      <div class="grid-3" id="voiceParams"></div>
+    </div>
+
+    <div class="panel">
+      <h3 style="margin-top:0">Modelos (campo libre — si lo dejas vacio se usa el de fabrica)</h3>
+      <div class="grid-3" id="modelBox"></div>
+    </div>
+
+    <div class="panel">
+      <h3 style="margin-top:0">IA en tu ordenador y otros servicios</h3>
+      <div id="localAiBox"></div>
+    </div>
+
+    <div class="panel">
+      <h3 style="margin-top:0">Magnific (Freepik) — ampliar, reiluminar, igualar estilo</h3>
+      <div id="magnificBox"></div>
+    </div>
+
+    <div class="panel">
+      <h3 style="margin-top:0">Estilo visual</h3>
+      <div id="styleBox"></div>
+    </div>
+
+    <div class="panel">
+      <h3 style="margin-top:0">Montaje</h3>
+      <div class="grid-3" id="renderBox"></div>
+    </div>
+
+    <div class="row">
+      <button class="primary" id="btnSaveSettings">Guardar ajustes</button>
+      <span id="saveHint" class="hint"></span>
+    </div>
+  </section>
+
+  <!-- ================================================================ AYUDA -->
+  <section class="view" id="view-help">
+    <h2>Ayuda</h2>
+    <p class="sub">Como funciona, que IA usar para cada cosa y como darse de alta.</p>
+    <div class="panel" id="helpBox">
+      <h3 style="margin-top:0">Documentacion completa</h3>
+      <ul>
+        <li><a href="/docs/01_MANUAL_USUARIO.md" target="_blank">Manual de usuario</a> — paso a paso, de cero a episodio montado.</li>
+        <li><a href="/docs/02_DOC_TECNICA.md" target="_blank">Documentacion tecnica</a> — arquitectura, API y motor de montaje.</li>
+        <li><a href="/docs/03_GUIA_IAS_Y_ALTAS.md" target="_blank">Guia de IAs y altas</a> — que servicio contratar, precios y registro.</li>
+      </ul>
+
+      <h3>Flujo de trabajo</h3>
+      <ol>
+        <li><b>Importar guion</b> — lee los <span class="mono">.md</span> del kit y crea los planos.</li>
+        <li><b>Imagenes</b> — genera varias variantes por plano y eliges la que te guste.</li>
+        <li><b>Voz</b> — locuta el texto <span class="mono">[VOZ]</span> de cada plano. <b>La duracion de la voz manda: es la que fija la duracion del plano.</b></li>
+        <li><b>Animar</b> (opcional) — convierte la imagen elegida en un clip de 5-8 s. Si no lo haces, se aplica Ken Burns siguiendo la indicacion de camara del guion.</li>
+        <li><b>Musica</b> — lecho instrumental que se atenua solo cuando habla el narrador.</li>
+        <li><b>Montar</b> — junta todo, quema los rotulos y escupe el MP4 + SRT + capitulos.</li>
+      </ol>
+
+      <h3>Recomendacion de proveedores</h3>
+      <table class="files">
+        <tr><th>Tarea</th><th>Recomendado</th><th>Alternativa</th></tr>
+        <tr><td>Imagenes</td><td>Gemini · Imagen 4</td><td>fal.ai (Flux) · OpenAI</td></tr>
+        <tr><td>Video</td><td>Gemini · Veo</td><td>fal.ai / Replicate (Kling)</td></tr>
+        <tr><td>Voz en off</td><td>ElevenLabs</td><td>OpenAI TTS · Gemini TTS</td></tr>
+        <tr><td>Musica</td><td>ElevenLabs Music</td><td>Replicate (MusicGen) · fal.ai</td></tr>
+        <tr><td>Texto / prompts</td><td>Claude</td><td>Gemini · OpenAI</td></tr>
+      </table>
+    </div>
+  </section>
+
+</main>
+
+<div id="toasts"></div>
+<script src="app.js"></script>
+</body>
+</html>
