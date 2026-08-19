@@ -182,7 +182,18 @@ El bloque va **al final del prompt**, detrás del estilo: es la instrucción que
 
 Se controla en **Ajustes → Estilo → Movimiento de labios** (`style.lipSync`): `auto` (solo si hay caras), `siempre` o `nunca`. Si algo falla al componerlo, se anima **sin** la nota en vez de tumbar la generación del clip.
 
-Pruebas: `node test-labios.js` (28 comprobaciones, sin gastar API).
+El bloque **depende del modelo**, porque no todos entienden lo mismo:
+
+| Perfil | Proveedores | Qué recibe | Por qué |
+|---|---|---|---|
+| `dialogo` | `gemini` (Veo), `grok` | La frase **literal entrecomillada**, el idioma, y la petición de sincronía fonema a fonema | Generan audio: pronuncian de verdad, así que pueden cuadrar los labios con ese texto |
+| `mudo` | `fal`, `replicate`, `freepik` (familia Kling) | Solo **quién habla y quién calla**, en 300 caracteres | No pronuncian nada: pedirles precisión de fonemas es gastar un prompt que además truncan |
+
+Un proveedor que no esté en la tabla cae en `dialogo`, que es el bloque completo: con uno nuevo, más vale pasarse que quedarse corto.
+
+**El bloque va ANTES del sufijo de estilo.** El primer intento lo ponía al final, razonando que lo último que se lee pesa más; el problema es que los Kling **truncan el prompt por detrás**, así que lo primero que se perdía era justo la sincronía. El estilo es decorativo y la sincronía no: si algo se ha de caer, que se caiga el estilo.
+
+Pruebas: `node test-labios.js` (62 comprobaciones, sin gastar API).
 
 ### 4.2 Detalles por proveedor
 
@@ -355,6 +366,43 @@ Resultado de referencia (EP01, 8 planos, 1013 palabras): 449,04 s previstos · 4
 | Quiero… | Dónde tocar |
 |---|---|
 | Añadir un proveedor | `providers/nuevo.js` + registro en `providers/index.js` |
+
+### El encaje "blur" y por qué el montaje iba lento
+
+Una foto **horizontal** en un lienzo **vertical** se monta con fondo borroso (`decideFit` devuelve `blur`). La cadena original desenfocaba con `gblur=sigma=28` **a 1080x1920 y en cada fotograma**: un núcleo de 84 px de radio, 1.800 veces en un plano de 60 s... sobre una imagen fija, así que los 1.800 resultados eran idénticos.
+
+Dos cambios, según de dónde salga el fondo:
+
+| Fuente | Qué se hace | Por qué |
+|---|---|---|
+| **Imagen** | La imagen entra una **segunda vez** como entrada suelta. Se desenfoca **una sola vez** y `loop=loop=-1:size=1` reparte ese fotograma | El fondo ya no acompaña al Ken Burns, pero está borroso hasta ser una mancha: el movimiento no se ve |
+| **Vídeo** | Se desenfoca por fotograma, pero **a 1/4 de lado y con sigma/4** | Ahí el fondo sí cambia. Un gaussiano cuesta ~área × sigma: 16 veces menos área |
+
+Medido a 1080x1920 sobre 10 s de vídeo, en la misma máquina:
+
+| | Segundos |
+|---|---|
+| Cadena anterior | **28,2** |
+| Desenfoque una vez, tamaño completo | 18,8 |
+| Sin desenfoque ninguno (referencia) | 19,5 |
+| **Cadena actual** | **14,0** |
+
+Está **por debajo de la referencia sin desenfoque**: el `gblur` ha dejado de costar.
+
+> `loop=-1` produce un flujo **infinito**. Lo cortan el `shortest=1` del `overlay` y el `-t` de la salida. Quitar cualquiera de los dos cuelga ffmpeg para siempre; hay una prueba que lo vigila.
+
+### La dirección de cámara se leía mal
+
+`cameraMove` traduce la indicación del guion ("dolly-in", "paneo de izquierda a derecha") al movimiento de Ken Burns. Tenía dos fallos:
+
+- **`dolly-out` no estaba reconocido.** `dolly-in` sí desde el principio, pero su contrario no aparecía en ninguna lista, así que caía al alternador por índice del final y salía un movimiento cualquiera.
+- **El atajo `pan.*derecha` cazaba los paneos al revés.** "paneo **de derecha** a izquierda" lleva `pan` y lleva `derecha`, así que devolvía `panright`: **el plano se movía al contrario de lo que pedía el guion.**
+
+Se arregló ordenando las comprobaciones —las frases que dicen las dos direcciones van antes que los atajos— y hay 20 formas de escribirlo cubiertas en `test-montaje.js`.
+
+### Pruebas del motor de montaje
+
+`node test-montaje.js` (27 comprobaciones, no gasta API: el material lo fabrica ffmpeg). Vigila, por orden de importancia, que **la duración del segmento sale exacta** —todo el programa se apoya en que el plano dura lo que dura la locución—, que ninguna combinación se cuelga, y que los tres encajes y los dos tipos de fuente producen un MP4 válido. Con `--bench` mide además el encaje `blur`.
 | Otro guion / otra serie | Ajustes → *Carpeta del guion*. El parser es genérico. |
 | Cambiar el look de los rótulos | `buildTitlesAss()` en `ffmpeg.js` |
 | Nuevos movimientos de cámara | `cameraMove()` y `kenBurnsFilter()` |

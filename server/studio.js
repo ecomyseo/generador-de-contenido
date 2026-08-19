@@ -76,7 +76,7 @@ function composeImagePrompt(shot, settings) {
     return suffix ? `${base}${base.endsWith('.') ? '' : '.'} ${suffix}` : base;
 }
 
-function composeVideoPrompt(shot, settings, segundos) {
+function composeVideoPrompt(shot, settings, segundos, proveedor) {
     const suffix = (settings.style.videoSuffix || '').trim();
     const camera = (shot.camera || '').trim();
     const base = (shot.videoPrompt || shot.imagePrompt || '').trim();
@@ -84,23 +84,36 @@ function composeVideoPrompt(shot, settings, segundos) {
     if (camera) {
         parts.push(`Camera: ${camera}.`);
     }
-    if (suffix) {
-        parts.push(suffix);
-    }
 
-    /* Sincronia labial. Va DETRAS del estilo a proposito: es la instruccion que
-       mas se incumple, y lo ultimo que se lee es lo que mas peso tiene.
+    /* Sincronia labial, ANTES del sufijo de estilo.
+       El primer intento la ponia al final, razonando que lo ultimo que se lee
+       pesa mas. El problema es que Kling y compania TRUNCAN el prompt por
+       detras, asi que lo primero que se perdia era justo esto. El sufijo de
+       estilo es decorativo y la sincronia no: si algo se ha de caer, que se
+       caiga el estilo.
+
+       El texto que se manda depende del modelo, y de eso se encarga labios.js:
+       Veo y Grok pronuncian de verdad y reciben el dialogo literal; los mudos
+       reciben solo "esta hablando" o "boca cerrada", que es lo unico que saben
+       representar.
 
        Si algo falla aqui (un reparto a medio escribir, un plano importado sin
        hablantes) NO se tumba la generacion del clip: se anima sin la nota de
        labios, que es exactamente como funcionaba antes. */
     try {
-        const labios = require('./labios').paraPrompt(shot, settings, null, segundos);
+        const labios = require('./labios').paraPrompt(shot, settings, {
+            segundos,
+            proveedor: proveedor || settings.providers.video,
+        });
         if (labios) {
             parts.push(labios);
         }
     } catch (err) {
         console.warn('[studio] no se pudo componer la sincronia labial:', err.message);
+    }
+
+    if (suffix) {
+        parts.push(suffix);
     }
 
     return parts.join(' ');
@@ -445,7 +458,7 @@ async function generateShotVideo({ epN, shotId, providerId, promptOverride, dura
         shot.videoPrompt = promptOverride;
     }
     const seconds = Number(durationSec) || shot.suggestedDuration || 6;
-    const prompt = composeVideoPrompt(shot, settings, seconds);
+    const prompt = composeVideoPrompt(shot, settings, seconds, providerId || settings.providers.video);
 
     /* El clip se anima a partir de la imagen ELEGIDA del plano, que ya se
        genero con las fotos de los personajes: la coherencia de cara viaja sola

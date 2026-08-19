@@ -18,8 +18,18 @@
  *   - hablante NARRADOR o vacio  ->  voz en off: BOCAS QUIETAS
  *   - hablante que es un personaje  ->  habla en camara: labios con ESE texto
  *
- * y meterlo en el prompt junto al texto literal que se va a locutar, que es lo
- * que permite al modelo formar los fonemas que tocan.
+ * NO TODOS LOS MODELOS ENTIENDEN LO MISMO
+ * Y esto es lo que decide que se le manda a cada uno:
+ *
+ *   Veo y Grok Imagine GENERAN AUDIO. Entienden dialogo literal: si les dices
+ *   que el personaje dice "tal cosa", lo dicen y mueven los labios de verdad,
+ *   fonema a fonema. A estos se les manda la frase entera entrecomillada.
+ *
+ *   Kling y compania (fal, Replicate, Freepik) son MUDOS. No pueden cuadrar
+ *   los labios con un texto que no van a pronunciar, asi que pedirles
+ *   precision de fonemas es gastar prompt —y el suyo es corto, y truncan—.
+ *   A estos se les dice lo unico que si saben hacer y lo que de verdad
+ *   importa: esta hablando, o tiene la boca cerrada.
  *
  * El bloque se escribe en ingles porque es el idioma en el que entienden los
  * modelos de video, pero el DIALOGO va literal en su idioma: es justo lo que
@@ -33,12 +43,6 @@
 
 const personajes = require('./personajes');
 
-/* Un prompt de video no admite una pagina entera: los proveedores lo truncan
-   por detras y lo primero que se pierde es el estilo. Se recorta aqui, que es
-   donde se sabe que sobra. */
-const MAX_LINEA = 320;
-const MAX_TOTAL = 900;
-
 const IDIOMAS = {
     es: 'Spanish',
     en: 'English',
@@ -50,6 +54,39 @@ const IDIOMAS = {
     gl: 'Galician',
     eu: 'Basque',
 };
+
+/**
+ * Perfiles por familia de modelo.
+ *
+ * `presupuesto` es lo que puede ocupar el bloque entero. En los mudos es corto
+ * a proposito: su prompt lo es, y lo que se pasa lo truncan por detras.
+ */
+const PERFILES = {
+    /* Generan audio y entienden dialogo literal. */
+    dialogo: {
+        proveedores: ['gemini', 'grok'],
+        presupuesto: 900,
+        maxLinea: 320,
+    },
+    /* Mudos: familia Kling y similares. */
+    mudo: {
+        proveedores: ['fal', 'replicate', 'freepik'],
+        presupuesto: 300,
+        maxLinea: 0,          // no se les manda el texto hablado: no lo pronuncian
+    },
+};
+
+/** Perfil que le toca a un proveedor. Lo que no este en la lista va a `dialogo`,
+    que es el bloque completo: mas vale pasarse que quedarse corto con uno nuevo. */
+function perfilDe(proveedor) {
+    const id = String(proveedor || '').trim().toLowerCase();
+    for (const perfil of Object.values(PERFILES)) {
+        if (perfil.proveedores.includes(id)) {
+            return perfil;
+        }
+    }
+    return PERFILES.dialogo;
+}
 
 /** "espanol de Espana" / "es-ES" / "es" -> "Spanish". */
 function idiomaEnIngles(codigo) {
@@ -95,54 +132,58 @@ function recortar(texto, max) {
     return (fin > max * 0.5 ? corte.slice(0, fin + 1) : corte).trim() + '...';
 }
 
-/**
- * Bloque de sincronia labial para un plano.
- *
- * @param {object} shot      plano, con narration/speakers
- * @param {object} settings  ajustes (idioma de audio y modo de sincronia)
- * @param {Array}  reparto   personajes, opcional; si falta se leen del proyecto
- * @param {number} segundos  duracion del clip, para decirle que aguante hablando
- * @returns {string} texto para pegar al prompt, o '' si no hay nada que decir
- */
-function paraPrompt(shot, settings, reparto, segundos) {
-    const modo = String(settings?.style?.lipSync || 'auto').toLowerCase();
-    if (modo === 'nunca' || modo === 'never' || modo === 'off') {
-        return '';
+/** Hay alguien a quien se le pueda mover la boca en este plano? */
+function hayCarasEn(shot, lista) {
+    if (personajes.enPlano(shot, lista).length) {
+        return true;
     }
+    return /\b(man|woman|men|women|person|people|crowd|soldier|scholar|child|children|face|portrait|priest|king|queen|worker|speaker|host|guest)\b/i
+        .test(String(shot.videoPrompt || shot.imagePrompt || ''));
+}
 
-    const partes = bloques(shot);
-    if (!partes.length) {
-        return '';
+/* ------------------------------------------------------- voz en off ------ */
+
+function bloqueVozEnOff(perfil) {
+    if (perfil === PERFILES.mudo) {
+        // Corto y sin ambiguedad: es lo unico que hay margen de decirles.
+        return 'Nobody in the shot is speaking: every mouth stays closed and still, no talking. '
+            + 'Only eyes, blinking and breathing move.';
     }
+    return 'SPEECH: none. The narration is off-camera voice-over, so NOBODY in frame is speaking. '
+        + 'Keep every mouth closed and still — no lip movement, no jaw movement, no talking, '
+        + 'and no spoken audio. Faces stay alive through eyes, blinking, breathing and small '
+        + 'head motion only.';
+}
 
-    const idioma = idiomaEnIngles(settings?.languages?.audio || settings?.languages?.source);
-    const lista = reparto || personajes.del();
-    const hablantes = partes.filter((b) => b.speaker);
+/* --------------------------------------------------- habla en camara ----- */
 
-    /* --- Nadie habla en camara: es voz en off ------------------------------
-       Se avisa SOLO si hay alguien en el plano a quien se le pueda mover la
-       boca. En un plano de un paisaje la instruccion sobra y gasta prompt. */
-    if (!hablantes.length) {
-        const gente = personajes.enPlano(shot, lista);
-        const hayCaras = gente.length > 0 || /\b(man|woman|person|people|crowd|soldier|scholar|child|face|portrait)\b/i
-            .test(String(shot.videoPrompt || shot.imagePrompt || ''));
-        if (modo !== 'siempre' && modo !== 'always' && !hayCaras) {
-            return '';
-        }
-        return 'SPEECH: none. The narration is off-camera voice-over, so NOBODY in frame is speaking. '
-            + 'Keep every mouth closed and still — no lip movement, no jaw movement, no talking. '
-            + 'Faces stay alive through eyes, blinking, breathing and small head motion only.';
+function bloqueMudo(partes, fichas, lista) {
+    /* A un modelo que no pronuncia no se le manda el texto: no puede cuadrarlo.
+       Se le dice QUIEN habla y quien calla, que es lo que si sabe representar. */
+    const nombres = [];
+    for (const b of partes) {
+        if (!b.speaker) { continue; }
+        const p = fichas.get(b.speaker) || personajes.buscar(b.speaker, lista);
+        const nombre = (p && p.nombre) || b.speaker;
+        if (!nombres.includes(nombre)) { nombres.push(nombre); }
     }
+    const quien = nombres.length > 1
+        ? `${nombres.slice(0, -1).join(', ')} and ${nombres[nombres.length - 1]} take turns talking`
+        : `${nombres[0]} is talking to camera`;
 
-    /* --- Alguien habla en camara ------------------------------------------ */
-    const fichas = new Map();
-    for (const p of personajes.enPlano(shot, lista)) {
-        fichas.set(p.id, p);
-    }
+    const hayCallados = partes.some((b) => !b.speaker);
 
+    return `${quien}: mouth opening and closing continuously, lips and jaw moving as in real speech, `
+        + 'natural head and eyebrow movement while talking. '
+        + (nombres.length > 1 ? 'Whoever is not talking listens with their mouth closed. ' : '')
+        + (hayCallados ? 'Between turns everyone is silent with mouths closed. ' : '')
+        + 'No exaggerated grimaces.';
+}
+
+function bloqueDialogo(partes, fichas, lista, idioma, perfil, segundos) {
     const lineas = [];
     let gastado = 0;
-    let orden = 0;
+    let turnos = 0;
 
     for (const b of partes) {
         if (!b.speaker) {
@@ -152,12 +193,12 @@ function paraPrompt(shot, settings, reparto, segundos) {
             lineas.push('- Then a stretch of off-camera narration: all mouths closed and still.');
             continue;
         }
-        orden++;
+        turnos++;
         const p = fichas.get(b.speaker) || personajes.buscar(b.speaker, lista);
         const nombre = (p && p.nombre) || b.speaker;
         const rasgos = p ? [p.genero, p.edad].filter(Boolean).join(', ') : '';
-        const queda = Math.max(120, MAX_TOTAL - gastado);
-        const dicho = recortar(b.texto, Math.min(MAX_LINEA, queda));
+        const queda = Math.max(120, perfil.presupuesto - gastado);
+        const dicho = recortar(b.texto, Math.min(perfil.maxLinea, queda));
         gastado += dicho.length;
 
         lineas.push(
@@ -165,7 +206,7 @@ function paraPrompt(shot, settings, reparto, segundos) {
             + `Lips, jaw and tongue move in sync with these exact words: "${dicho}"`
         );
 
-        if (gastado >= MAX_TOTAL) {
+        if (gastado >= perfil.presupuesto) {
             lineas.push('- (the speech continues past this point: keep them talking to the end of the shot)');
             break;
         }
@@ -177,10 +218,73 @@ function paraPrompt(shot, settings, reparto, segundos) {
         + lineas.join('\n') + '\n'
         + `Accurate lip sync to the words above${dur ? `, sustained across the whole ${dur}-second shot` : ''}. `
         + 'Natural mouth shapes for each syllable, jaw opening on vowels, lips closing on m/b/p. '
-        + (orden > 1
+        + (turnos > 1
             ? 'Only the person whose turn it is moves their mouth; everyone else listens with their mouth closed. '
             : 'Anyone else in frame listens with their mouth closed. ')
         + 'Do NOT invent extra dialogue, and do NOT keep the mouth moving after the words end.';
 }
 
-module.exports = { paraPrompt, bloques, idiomaEnIngles, limpiar, recortar };
+/* --------------------------------------------------------------- API ---- */
+
+/**
+ * Bloque de sincronia labial para un plano.
+ *
+ * @param {object} shot   plano, con narration/speakers
+ * @param {object} ajustes  ajustes (idioma de audio y modo de sincronia)
+ * @param {object} [opciones]
+ * @param {Array}  [opciones.reparto]    personajes; si falta se leen del proyecto
+ * @param {number} [opciones.segundos]   duracion del clip
+ * @param {string} [opciones.proveedor]  id del proveedor de video, para elegir perfil
+ * @returns {string} texto para pegar al prompt, o '' si no hay nada que decir
+ */
+function paraPrompt(shot, ajustes, opciones) {
+    const o = opciones || {};
+    const modo = String(ajustes?.style?.lipSync || 'auto').toLowerCase();
+    if (modo === 'nunca' || modo === 'never' || modo === 'off') {
+        return '';
+    }
+
+    const partes = bloques(shot);
+    if (!partes.length) {
+        return '';
+    }
+
+    const perfil = perfilDe(o.proveedor);
+    const lista = o.reparto || personajes.del();
+    const hablantes = partes.filter((b) => b.speaker);
+
+    /* --- Nadie habla en camara: es voz en off ------------------------------
+       Se avisa SOLO si hay alguien en el plano a quien se le pueda mover la
+       boca. En un plano de un paisaje la instruccion sobra y gasta prompt. */
+    if (!hablantes.length) {
+        const siempre = modo === 'siempre' || modo === 'always';
+        if (!siempre && !hayCarasEn(shot, lista)) {
+            return '';
+        }
+        return bloqueVozEnOff(perfil);
+    }
+
+    /* --- Alguien habla en camara ------------------------------------------ */
+    const fichas = new Map();
+    for (const p of personajes.enPlano(shot, lista)) {
+        fichas.set(p.id, p);
+    }
+
+    if (perfil === PERFILES.mudo) {
+        return bloqueMudo(partes, fichas, lista);
+    }
+
+    const idioma = idiomaEnIngles(ajustes?.languages?.audio || ajustes?.languages?.source);
+    return bloqueDialogo(partes, fichas, lista, idioma, perfil, o.segundos);
+}
+
+module.exports = {
+    paraPrompt,
+    bloques,
+    idiomaEnIngles,
+    limpiar,
+    recortar,
+    perfilDe,
+    hayCarasEn,
+    PERFILES,
+};

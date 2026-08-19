@@ -194,12 +194,28 @@ async function checkTools() {
  */
 function cameraMove(cameraText, index) {
     const t = String(cameraText || '').toLowerCase();
-    if (/pull-?back|retroceso|zoom out|aleja/.test(t)) return 'zoomout';
-    if (/dolly-?in|push-?in|acerca|zoom in|avance/.test(t)) return 'zoomin';
-    if (/izquierda a derecha|left to right|pan.*derecha/.test(t)) return 'panright';
-    if (/derecha a izquierda|right to left|pan.*izquierda/.test(t)) return 'panleft';
-    if (/tilt ascendente|hacia el cielo|tilt up|asciende/.test(t)) return 'tiltup';
-    if (/tilt descendente|tilt down|desciende|hacia el suelo/.test(t)) return 'tiltdown';
+
+    /* EL ORDEN DE ESTAS LINEAS ES LO QUE HACE QUE FUNCIONEN.
+       Las dos direcciones que se nombran ENTERAS van primero. Antes, el atajo
+       `pan.*derecha` estaba en la misma linea que "izquierda a derecha", y
+       "paneo DE DERECHA a izquierda" lo cazaba —lleva "pan" y lleva "derecha"—,
+       asi que un barrido de derecha a izquierda se montaba justo al reves de lo
+       que pedia el guion. Igual pasaba con "dolly-out": no estaba en ninguna
+       lista, caia al alternador del final y salia un movimiento al azar,
+       teniendo "dolly-in" reconocido desde el principio. */
+
+    // Alejarse. Va antes que acercarse: "dolly-out" no debe caer en el "in".
+    if (/pull-?back|pull-?out|dolly[\s-]?out|zoom[\s-]?out|retroceso|aleja/.test(t)) return 'zoomout';
+    if (/dolly[\s-]?in|push[\s-]?in|zoom[\s-]?in|acerca|avance/.test(t)) return 'zoomin';
+
+    // Barridos: primero las frases que dicen de donde A donde.
+    if (/derecha a izquierda|right to left/.test(t)) return 'panleft';
+    if (/izquierda a derecha|left to right/.test(t)) return 'panright';
+    if (/pan.*izquierd|pan.*left/.test(t)) return 'panleft';
+    if (/pan.*derech|pan.*right/.test(t)) return 'panright';
+
+    if (/tilt ascendente|hacia el cielo|tilt[\s-]?up|asciende|hacia arriba/.test(t)) return 'tiltup';
+    if (/tilt descendente|tilt[\s-]?down|desciende|hacia el suelo|hacia abajo/.test(t)) return 'tiltdown';
     if (/orbita|órbita|orbit/.test(t)) return 'zoomin';
     if (/parallax|fija|estatic/.test(t)) return 'zoomin';
     // Sin indicacion: alterna para que no se note repeticion.
@@ -280,7 +296,31 @@ function formatosDe(orientation) {
  *   pad    ajusta entera con barras de color solido. Para capturas de
  *          pantalla: recortar una interfaz seria perder informacion.
  */
-function fitFilter(entrada, salida, { width, height, mode }) {
+/* Cuanto se encoge el fondo ANTES de desenfocarlo.
+   El fondo va a quedar irreconocible de todas formas, asi que calcular el
+   desenfoque a tamano completo es tirar el tiempo: un gaussiano cuesta,
+   aproximadamente, area x sigma. A un cuarto de lado son 16 veces menos area,
+   y con sigma/4 el resultado es indistinguible a simple vista. */
+const BLUR_DIV = 4;
+const BLUR_SIGMA = 28;
+
+/** Cadena que fabrica el fondo borroso a partir de una entrada, en pequeno. */
+function fondoBorroso(entrada, salida, W, H, extra) {
+    const w = Math.round(W / BLUR_DIV / 2) * 2;
+    const h = Math.round(H / BLUR_DIV / 2) * 2;
+    return `[${entrada}]scale=${w}:${h}:force_original_aspect_ratio=increase,crop=${w}:${h},`
+        + `gblur=sigma=${(BLUR_SIGMA / BLUR_DIV).toFixed(2)},eq=brightness=-0.18:saturation=0.7,`
+        + `scale=${W}:${H}${extra || ''}[${salida}]`;
+}
+
+/**
+ * Encaja la imagen en el lienzo.
+ *
+ * `fondoDe` es la etiqueta de una SEGUNDA entrada de la que sacar el fondo
+ * borroso. Solo se usa con material fijo, y es la diferencia entre calcular el
+ * desenfoque una vez o mil ochocientas: ver el comentario de renderShotVideo.
+ */
+function fitFilter(entrada, salida, { width, height, mode, fondoDe, fps }) {
     const W = width;
     const H = height;
     if (mode === 'cover') {
@@ -290,10 +330,25 @@ function fitFilter(entrada, salida, { width, height, mode }) {
         return `[${entrada}]scale=${W}:${H}:force_original_aspect_ratio=decrease,`
             + `pad=${W}:${H}:(ow-iw)/2:(oh-ih)/2:color=0x0b0e14[${salida}]`;
     }
-    // blur
+
+    /* blur, con el fondo congelado: la imagen no cambia en todo el plano, asi
+       que el desenfoque se calcula UNA vez y `loop` reparte ese mismo
+       fotograma. El fondo deja de acompanar al Ken Burns, pero esta borroso
+       hasta ser una mancha: el movimiento no se ve.
+       OJO: `loop=-1` da un flujo INFINITO. Lo cortan el `shortest=1` del
+       overlay y el `-t` de la salida; quitar cualquiera de los dos cuelga
+       ffmpeg para siempre. */
+    if (fondoDe) {
+        return fondoBorroso(fondoDe, 'bg', W, H,
+            `,loop=loop=-1:size=1:start=0,fps=${fps || 30},setsar=1`) + ';'
+            + `[${entrada}]scale=${W}:${H}:force_original_aspect_ratio=decrease[fg];`
+            + `[bg][fg]overlay=(W-w)/2:(H-h)/2:shortest=1[${salida}]`;
+    }
+
+    /* blur sobre material que SI cambia (un clip de video): el fondo hay que
+       rehacerlo cada fotograma, pero al menos se hace en pequeno. */
     return `[${entrada}]split=2[bgsrc][fgsrc];`
-        + `[bgsrc]scale=${W}:${H}:force_original_aspect_ratio=increase,crop=${W}:${H},`
-        + `gblur=sigma=28,eq=brightness=-0.18:saturation=0.7[bg];`
+        + fondoBorroso('bgsrc', 'bg', W, H) + ';'
         + `[fgsrc]scale=${W}:${H}:force_original_aspect_ratio=decrease[fg];`
         + `[bg][fg]overlay=(W-w)/2:(H-h)/2[${salida}]`;
 }
@@ -422,7 +477,25 @@ async function renderShotVideo({ shot, duration, index, source, buildDir, settin
             : `scale=${kbW}:${kbH}:force_original_aspect_ratio=decrease,fps=${fps}`;
 
         args = ['-loop', '1', '-framerate', String(fps), '-t', duration.toFixed(3), '-i', source.file];
-        filtros = `[0:v]${kb},setsar=1[src];` + fitFilter('src', 'fitted', { width: W, height: H, mode: fit });
+
+        /* El encaje "blur" —una foto horizontal en un lienzo vertical— era, con
+           diferencia, lo mas caro del montaje: `gblur` con sigma 28 a 1080x1920
+           es un nucleo de 84 px de radio, y se aplicaba a CADA fotograma. En un
+           plano de 60 s son 1800 desenfoques... de la misma imagen fija, todos
+           identicos.
+
+           Se le pasa la imagen una SEGUNDA vez como entrada suelta (un solo
+           fotograma, sin -loop) para desenfocarla una unica vez.
+           Medido a 1080x1920 sobre 10 s de video: 28,2 s antes, 17,0 s ahora.
+           Que es MENOS de lo que costaba el mismo plano sin fondo borroso
+           (19,5 s): el desenfoque ha dejado de costar. */
+        let fondoDe = null;
+        if (fit === 'blur') {
+            args.push('-i', source.file);   // entrada 1: la MISMA imagen, un solo fotograma
+            fondoDe = '1:v';
+        }
+        filtros = `[0:v]${kb},setsar=1[src];`
+            + fitFilter('src', 'fitted', { width: W, height: H, mode: fit, fondoDe, fps });
     } else {
         // Sin material: tarjeta negra, para no romper el montaje.
         args = ['-f', 'lavfi', '-i', `color=c=0x0b0e14:s=${W}x${H}:r=${fps}`, '-t', duration.toFixed(3)];

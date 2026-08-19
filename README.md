@@ -287,7 +287,8 @@ Tres dependencias: `express`, `ffmpeg-static`, `ffprobe-static`. Nada más.
 
 ```bash
 npm run doctor            # entorno, claves y parseo de guiones
-node test-labios.js       # 28 comprobaciones de la sincronía labial y del alta de Grok
+node test-labios.js       # 62 comprobaciones: sincronía labial por proveedor y alta de Grok
+node test-montaje.js      # 27 comprobaciones del motor de segmentos (duración exacta, encajes, cámara)
 node test-render.js 1     # monta un episodio con material sintético, sin gastar API
 ```
 
