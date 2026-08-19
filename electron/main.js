@@ -74,10 +74,16 @@ function resolveWorkDir() {
 if (app.isPackaged) {
     const workDir = resolveWorkDir();
     process.env.GENERADOR_ROOT = workDir;
-    // ffmpeg viaja como recurso, fuera del asar.
+    /* ffmpeg viaja como recurso, fuera del asar.
+       La extension SOLO la lleva Windows. Estaba escrita a pelo, asi que en Mac
+       y en Linux estas dos variables apuntaban a un fichero inexistente: el
+       programa se caia a buscar ffmpeg en el PATH del sistema y, si el usuario
+       no lo tenia instalado aparte, no montaba nada. Y el mensaje de error no
+       decia eso, decia que no encontraba el comando. */
+    const exe = process.platform === 'win32' ? '.exe' : '';
     const resBin = path.join(process.resourcesPath, 'bin');
-    process.env.FFMPEG_PATH = path.join(resBin, 'ffmpeg.exe');
-    process.env.FFPROBE_PATH = path.join(resBin, 'ffprobe.exe');
+    process.env.FFMPEG_PATH = path.join(resBin, 'ffmpeg' + exe);
+    process.env.FFPROBE_PATH = path.join(resBin, 'ffprobe' + exe);
 }
 
 const server = require('../server/app');
@@ -410,7 +416,15 @@ if (!app.requestSingleInstanceLock()) {
         }
     });
 
-    app.on('window-all-closed', () => app.quit());
+    /* En macOS cerrar la ventana NO cierra la aplicacion: se queda en el Dock
+       y vuelve con un clic, que es lo que espera cualquiera que use un Mac.
+       El manejador 'activate' de abajo es justo el que la reabre, y sin esto
+       nunca llegaba a ejecutarse porque el programa ya se habia ido. */
+    app.on('window-all-closed', () => {
+        if (process.platform !== 'darwin') {
+            app.quit();
+        }
+    });
     app.on('activate', () => {
         if (BrowserWindow.getAllWindows().length === 0) {
             createWindow();

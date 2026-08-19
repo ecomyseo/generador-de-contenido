@@ -17,3 +17,6 @@ Thumbs.db
 
 # Imagenes de prueba propias (no forman parte del codigo)
 media/
+
+# Binarios que prepara electron/before-pack.js en cada compilacion
+electron/bin/

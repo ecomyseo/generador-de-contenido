@@ -6,7 +6,7 @@
 
 [![Licencia: AFL-3.0](https://img.shields.io/badge/Licencia-AFL--3.0-blue.svg)](LICENSE)
 [![Node.js](https://img.shields.io/badge/Node.js-%E2%89%A518.17-339933?logo=node.js&logoColor=white)](https://nodejs.org)
-[![Windows](https://img.shields.io/badge/Windows-10%20%C2%B7%2011-0078D4?logo=windows&logoColor=white)](#instalación)
+[![Windows · macOS · Linux](https://img.shields.io/badge/Windows%20%C2%B7%20macOS%20%C2%B7%20Linux-0078D4?logo=windowsterminal&logoColor=white)](#instalación)
 [![Dependencias](https://img.shields.io/badge/dependencias-3-brightgreen.svg)](#cómo-está-hecho)
 [![Local](https://img.shields.io/badge/tus%20claves-nunca%20salen%20de%20tu%20PC-success.svg)](#privacidad)
 
@@ -14,6 +14,8 @@ Escribe los guiones con IA, genera las imágenes, clona tu voz, y monta el episo
 con rótulos, subtítulos y capítulos. Todo en tu ordenador.
 
 [Instalación](#instalación) · [Cómo funciona](#cómo-funciona) · [IAs que conecta](#ias-que-conecta) · [Documentación](#documentación)
+
+**Español** · [English](README.en.md)
 
 </div>
 
@@ -46,19 +48,39 @@ Y si no generas vídeo (que es, con diferencia, lo más caro), los planos **no s
 
 ## Instalación
 
-### Opción A — Aplicación de Windows (recomendado)
+### Opción A — Descargar la aplicación
 
-> **Aún no hay binarios publicados en este repositorio.** Mientras tanto ve a la
-> [Opción B](#opción-b--desde-el-código): con `npm install && npm run build` tienes los tres
-> ficheros de abajo en `dist/` en un par de minutos.
+Todo va dentro: **Node.js y ffmpeg incluidos**, no hay que instalar nada más.
+Descarga de [Releases](../../releases) el que te toque:
 
-Cuando se publiquen [Releases](../../releases), serán estos tres formatos:
+| Sistema | Fichero | Notas |
+|---|---|---|
+| **Windows** | `GeneradorContenido-*-x64.zip` | **Empieza por este.** Descomprime y ejecuta `Generador de Contenido.exe`. Es el que menos problemas da con los antivirus |
+| | `GeneradorContenido-*-x64.exe` | Instalador, con accesos directos |
+| | `GeneradorContenido-portable-*.exe` | Un solo fichero, no instala nada |
+| **macOS** | `GeneradorContenido-*-mac-arm64.dmg` | Apple Silicon (M1 y posteriores) |
+| | `GeneradorContenido-*-mac-x64.dmg` | Intel |
+| **Linux** | `GeneradorContenido-*-linux-x64.AppImage` | Vale en cualquier distribución. `chmod +x` y a correr |
+| | `GeneradorContenido-*-linux-x64.deb` | Debian, Ubuntu y derivadas |
 
-| Fichero | Qué es |
-|---|---|
-| `GeneradorContenido-0.1.0-x64.exe` | **Instalador.** Acceso directo en escritorio y menú Inicio. |
-| `GeneradorContenido-portable-0.1.0.exe` | **Portable.** Un solo fichero, no instala nada. |
-| `GeneradorContenido-0.1.0-x64.zip` | **Carpeta comprimida.** Descomprime y ejecuta `Generador de Contenido.exe`. **La opción que menos problemas da con los antivirus** (ver abajo). |
+Las sumas `SHA256SUMS.txt` van en cada release, por si quieres comprobar que el fichero es el que se publicó.
+
+#### macOS: «la aplicación está dañada»
+
+No lo está. Firmar una aplicación de Mac cuesta **99 $ al año**, y sin firma macOS la pone en cuarentena. Se quita el marcaje con una orden:
+
+```bash
+xattr -cr "/Applications/Generador de Contenido.app"
+```
+
+#### Linux: el AppImage
+
+```bash
+chmod +x GeneradorContenido-*-linux-x64.AppImage
+./GeneradorContenido-*-linux-x64.AppImage
+```
+
+Para que los rótulos y los subtítulos salgan con una tipografía decente, ten instaladas las DejaVu (`fonts-dejavu` en Debian/Ubuntu). El programa las usa solo en Linux, donde Georgia y Arial no vienen de serie.
 
 Es una aplicación de escritorio normal: **su propia ventana, su icono y su menú**. Sin consola negra, sin navegador y sin escribir ninguna dirección. Node.js y ffmpeg van dentro.
 
@@ -103,8 +125,18 @@ Requiere Node.js ≥ 18.17. `ffmpeg` se instala solo como dependencia npm.
 ```bash
 npm run server     # solo el motor, para usarlo desde el navegador
 npm run doctor     # comprueba ffmpeg, claves y guiones
-npm run build      # genera el instalador y el portable en dist/
+npm test           # las pruebas, sin gastar API
+
+npm run build        # compila para Windows
+npm run build-mac    # para macOS
+npm run build-linux  # para Linux
 ```
+
+> **Cada sistema se compila en su propio sistema.** El instalador de macOS
+> necesita `hdiutil`, que solo existe en macOS, y `ffmpeg-static` descarga
+> únicamente el binario de la máquina donde se instala. Para no necesitar los
+> tres ordenadores está [`.github/workflows/build.yml`](.github/workflows/build.yml):
+> empujas una etiqueta `v*` y GitHub compila los tres y prepara la release.
 
 La misma interfaz sirve para los dos modos: dentro de la aplicación de escritorio usa los **diálogos nativos de Windows**; en el navegador cae a los del navegador.
 

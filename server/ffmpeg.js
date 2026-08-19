@@ -792,7 +792,7 @@ function buildTitlesAss(timeline, settings, formato) {
         '[V4+ Styles]',
         'Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding',
         // Colores ASS = &HAABBGGRR. Oro: RGB D9B45B -> BGR 5BB4D9.
-        `Style: Rotulo,${r.titleFont || 'Georgia'},${cuerpo},&H005BB4D9,&H005BB4D9,&HC8000000,&H96000000,0,0,0,0,100,100,1.5,0,1,2,2,1,${margenH},${margenH},${margenV},1`,
+        `Style: Rotulo,${fuenteRotulo(r.titleFont, true)},${cuerpo},&H005BB4D9,&H005BB4D9,&HC8000000,&H96000000,0,0,0,0,100,100,1.5,0,1,2,2,1,${margenH},${margenH},${margenV},1`,
         '',
         '[Events]',
         'Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text',
@@ -913,7 +913,7 @@ async function muxFinal({ videoFile, audioFile, outFile, buildDir, settings, for
         // y el texto del creador) y crecen para poder leerse en el movil.
         const cuerpo = vertical ? 30 : 22;
         const margen = vertical ? 220 : 42;
-        const style = `FontName=${r.subtitleFont || 'Arial'},FontSize=${cuerpo},PrimaryColour=&H00FFFFFF,`
+        const style = `FontName=${fuenteRotulo(r.subtitleFont, false)},FontSize=${cuerpo},PrimaryColour=&H00FFFFFF,`
             + `OutlineColour=&HC8000000,BorderStyle=1,Outline=3,Shadow=0,MarginV=${margen},`
             + `MarginL=60,MarginR=60`;
         filters.push(`subtitles=${path.basename(burnSrt)}:force_style='${style}'`);
@@ -1030,13 +1030,45 @@ async function muxFinal({ videoFile, audioFile, outFile, buildDir, settings, for
  * miniatura salga sin texto por un detalle de instalacion.
  */
 function fuenteGruesa() {
-    const candidatas = process.platform === 'win32'
-        ? ['C:/Windows/Fonts/impact.ttf', 'C:/Windows/Fonts/arialbd.ttf',
+    const candidatas = {
+        win32: ['C:/Windows/Fonts/impact.ttf', 'C:/Windows/Fonts/arialbd.ttf',
             'C:/Windows/Fonts/seguibl.ttf', 'C:/Windows/Fonts/calibrib.ttf',
-            'C:/Windows/Fonts/arial.ttf']
-        : ['/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf',
-            '/System/Library/Fonts/Supplemental/Arial Bold.ttf'];
-    return candidatas.find((f) => fs.existsSync(f)) || null;
+            'C:/Windows/Fonts/arial.ttf'],
+        darwin: ['/System/Library/Fonts/Supplemental/Impact.ttf',
+            '/System/Library/Fonts/Supplemental/Arial Bold.ttf',
+            '/System/Library/Fonts/Helvetica.ttc',
+            '/Library/Fonts/Arial Bold.ttf'],
+        linux: ['/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf',
+            '/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf',
+            '/usr/share/fonts/TTF/DejaVuSans-Bold.ttf',
+            '/usr/share/fonts/dejavu/DejaVuSans-Bold.ttf',
+            '/usr/share/fonts/truetype/freefont/FreeSansBold.ttf'],
+    };
+    const lista = candidatas[process.platform] || candidatas.linux;
+    return lista.find((f) => fs.existsSync(f)) || null;
+}
+
+/**
+ * Nombre de familia para los rotulos (.ass) y los subtitulos quemados.
+ *
+ * Georgia y Arial vienen de serie en Windows y en macOS, pero NO en la mayoria
+ * de Linux. Cuando libass no encuentra la familia que le pides no avisa: usa lo
+ * primero que pilla fontconfig, que puede ser cualquier cosa. Aqui se sustituye
+ * solo en Linux y solo las familias que se sabe que no estan; si el usuario ha
+ * escrito una suya en Ajustes, se respeta tal cual.
+ */
+const SOLO_WINDOWS_Y_MAC = /^(georgia|arial|helvetica|times new roman|calibri|verdana|tahoma|impact)$/i;
+
+function fuenteRotulo(pedida, conRemate) {
+    const f = String(pedida || '').trim();
+    if (process.platform !== 'linux') {
+        return f || (conRemate ? 'Georgia' : 'Arial');
+    }
+    if (!f || SOLO_WINDOWS_Y_MAC.test(f)) {
+        // DejaVu esta en practicamente cualquier distribucion.
+        return conRemate ? 'DejaVu Serif' : 'DejaVu Sans';
+    }
+    return f;
 }
 
 async function miniaturaConTexto({ entrada, salida, texto, posicion = 'izquierda', fuente, onLog }) {
@@ -1175,6 +1207,8 @@ module.exports = {
     formatosDe,
     fitFilter,
     decideFit,
+    fuenteRotulo,
+    fuenteGruesa,
     probeAspect,
     ffmpeg,
     probeDuration,

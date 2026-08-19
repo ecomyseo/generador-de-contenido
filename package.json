@@ -12,7 +12,11 @@
     "dev": "electron . --dev",
     "doctor": "node server/doctor.js",
     "build": "electron-builder --win",
-    "build-console": "node build.js"
+    "build-console": "node build.js",
+    "build-mac": "electron-builder --mac",
+    "build-linux": "electron-builder --linux",
+    "build-all": "electron-builder --win --mac --linux",
+    "test": "node test-labios.js && node test-montaje.js"
   },
   "bin": "server/index.js",
   "pkg": {
@@ -67,17 +71,8 @@
       "!data/**/*",
       "!output/**/*",
       "!media/**/*",
-      "!.env"
-    ],
-    "extraResources": [
-      {
-        "from": "node_modules/ffmpeg-static/ffmpeg.exe",
-        "to": "bin/ffmpeg.exe"
-      },
-      {
-        "from": "node_modules/ffprobe-static/bin/win32/x64/ffprobe.exe",
-        "to": "bin/ffprobe.exe"
-      }
+      "!.env",
+      "!electron/bin/**/*"
     ],
     "win": {
       "icon": "electron/icon.ico",
@@ -119,6 +114,66 @@
         "es_ES"
       ],
       "language": "1034"
-    }
+    },
+    "mac": {
+      "icon": "electron/icon.png",
+      "category": "public.app-category.video",
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "x64",
+            "arm64"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "x64",
+            "arm64"
+          ]
+        }
+      ],
+      "artifactName": "GeneradorContenido-${version}-mac-${arch}.${ext}",
+      "identity": null,
+      "hardenedRuntime": false,
+      "gatekeeperAssess": false
+    },
+    "dmg": {
+      "artifactName": "GeneradorContenido-${version}-mac-${arch}.${ext}"
+    },
+    "linux": {
+      "icon": "electron/icon.png",
+      "category": "AudioVideo",
+      "synopsis": "Del libro al video de YouTube terminado, con IA y sin editor de video",
+      "target": [
+        {
+          "target": "AppImage",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "deb",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "tar.gz",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "artifactName": "GeneradorContenido-${version}-linux-${arch}.${ext}"
+    },
+    "beforePack": "electron/before-pack.js",
+    "extraResources": [
+      {
+        "from": "electron/bin",
+        "to": "bin"
+      }
+    ]
   }
 }

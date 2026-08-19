@@ -225,6 +225,47 @@ async function segmento(nombre, { file, tipo, aspect, fit, formato, duration, ca
             && ff.cameraMove('tilt ascendente', 0) !== ff.cameraMove('tilt descendente', 0));
     }
 
+    /* 10. FUENTES. Georgia y Arial vienen de serie en Windows y en macOS pero
+           no en Linux, y libass no avisa cuando no encuentra la familia que le
+           pides: usa lo primero que pilla fontconfig. Se sustituye solo en
+           Linux y solo esas familias; una fuente que el usuario haya escrito a
+           mano en Ajustes se respeta siempre. */
+    {
+        const esLinux = process.platform === 'linux';
+
+        comprobar('fuente de rotulo: nunca devuelve vacio',
+            String(ff.fuenteRotulo('', true)).length > 0 && String(ff.fuenteRotulo(null, false)).length > 0,
+            ff.fuenteRotulo('', true) + ' / ' + ff.fuenteRotulo(null, false));
+
+        comprobar('fuente de rotulo: respeta una familia propia',
+            ff.fuenteRotulo('Cinzel Decorative', true) === 'Cinzel Decorative',
+            ff.fuenteRotulo('Cinzel Decorative', true));
+
+        comprobar('fuente de rotulo: con y sin remate no dan lo mismo',
+            ff.fuenteRotulo('', true) !== ff.fuenteRotulo('', false),
+            ff.fuenteRotulo('', true) + ' vs ' + ff.fuenteRotulo('', false));
+
+        if (esLinux) {
+            comprobar('en Linux, Georgia -> DejaVu Serif', ff.fuenteRotulo('Georgia', true) === 'DejaVu Serif', ff.fuenteRotulo('Georgia', true));
+            comprobar('en Linux, Arial -> DejaVu Sans', ff.fuenteRotulo('Arial', false) === 'DejaVu Sans', ff.fuenteRotulo('Arial', false));
+            comprobar('en Linux, sin distinguir mayusculas', ff.fuenteRotulo('ARIAL', false) === 'DejaVu Sans', ff.fuenteRotulo('ARIAL', false));
+        } else {
+            comprobar('fuera de Linux, Georgia se deja tal cual', ff.fuenteRotulo('Georgia', true) === 'Georgia', ff.fuenteRotulo('Georgia', true));
+            comprobar('fuera de Linux, Arial se deja tal cual', ff.fuenteRotulo('Arial', false) === 'Arial', ff.fuenteRotulo('Arial', false));
+        }
+
+        /* La fuente GRUESA de las miniaturas es un fichero de disco, no una
+           familia: si no aparece, drawtext usa la de fontconfig y sigue. Que no
+           haya ninguna no es un error, pero conviene saberlo. */
+        const gruesa = ff.fuenteGruesa();
+        comprobar('fuente gruesa: o encuentra un fichero real, o devuelve null (nunca una ruta inventada)',
+            gruesa === null || fs.existsSync(gruesa), String(gruesa));
+        if (!gruesa) {
+            console.log('      (aviso: en este sistema no hay ninguna de las fuentes buscadas;');
+            console.log('       las miniaturas usaran la de fontconfig)');
+        }
+    }
+
     /* --- Banco de pruebas opcional ---------------------------------------- */
     if (process.argv.includes('--bench')) {
         console.log('\n=== MEDICION: encaje blur, antes y despues ===\n');
