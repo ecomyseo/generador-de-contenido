@@ -56,9 +56,9 @@ Cuando se publiquen [Releases](../../releases), serán estos tres formatos:
 
 | Fichero | Qué es |
 |---|---|
-| `GeneradorContenido-1.0.0-x64.exe` | **Instalador.** Acceso directo en escritorio y menú Inicio. |
-| `GeneradorContenido-portable-1.0.0.exe` | **Portable.** Un solo fichero, no instala nada. |
-| `GeneradorContenido-1.0.0-x64.zip` | **Carpeta comprimida.** Descomprime y ejecuta `Generador de Contenido.exe`. **La opción que menos problemas da con los antivirus** (ver abajo). |
+| `GeneradorContenido-0.1.0-x64.exe` | **Instalador.** Acceso directo en escritorio y menú Inicio. |
+| `GeneradorContenido-portable-0.1.0.exe` | **Portable.** Un solo fichero, no instala nada. |
+| `GeneradorContenido-0.1.0-x64.zip` | **Carpeta comprimida.** Descomprime y ejecuta `Generador de Contenido.exe`. **La opción que menos problemas da con los antivirus** (ver abajo). |
 
 Es una aplicación de escritorio normal: **su propia ventana, su icono y su menú**. Sin consola negra, sin navegador y sin escribir ninguna dirección. Node.js y ffmpeg van dentro.
 
@@ -192,9 +192,24 @@ Pestaña **Editor**. Los botones van numerados en el orden correcto:
 - **Imágenes** — 3 variantes por plano; eliges la que quieras con un clic.
 - **Ampliar** — Magnific Upscaler. Importa más de lo que parece: el Ken Burns hace zoom sobre la imagen fija, y sin resolución de sobra ese zoom se ve blando. También hay **reiluminar** e **igualar estilo** (impone el look de un plano aprobado sobre el resto, para que la serie case).
 - **Voz** — locuta cada plano. Aquí es donde se fija el ritmo real del episodio.
-- **Animar** — *opcional*. Convierte la imagen en un clip de 5–8 s.
+- **Animar** — *opcional*. Convierte la imagen en un clip de 5–8 s. Los labios se sincronizan solos: ver abajo.
 - **Música** — lecho instrumental que baja solo cuando habla el narrador (*ducking* por cadena lateral).
 - **Montar** — MP4 1920×1080 + `.srt` + capítulos + `.ass` de rótulos.
+
+### Los labios, que es donde se nota el truco
+
+Los modelos de vídeo, en cuanto ven una cara, la ponen a hablar. Siempre. Y en un documental la voz es de un **narrador que no está en pantalla**, así que lo que salía era un romano moviendo la boca sin decir nada, descuadrado con una voz que no es suya. Da el pego medio segundo y luego canta muchísimo.
+
+El guion ya sabe quién habla en cada bloque, así que basta con decírselo al modelo:
+
+| En el guion | Qué se le pide al modelo de vídeo |
+|---|---|
+| `[VOZ]` sin nombre, o `[VOZ:NARRADOR]` | Voz en off: **todas las bocas cerradas y quietas.** La cara vive por los ojos, el parpadeo y la respiración |
+| `[VOZ:BRUNO]` | Labios, mandíbula y lengua **sincronizados con la frase literal de Bruno**, en el idioma del audio |
+
+Y cuando hablan dos, solo mueve la boca el que tiene el turno: el otro escucha con la boca cerrada.
+
+Se apaga en **Ajustes → Estilo → Movimiento de labios** si prefieres el comportamiento de antes.
 
 ---
 
@@ -202,10 +217,10 @@ Pestaña **Editor**. Los botones van numerados en el orden correcto:
 
 | Tarea | Proveedores | Recomendado |
 |---|---|---|
-| **Guiones y prompts** | Claude · Gemini · OpenAI | Claude |
-| **Imágenes** | Gemini · Freepik (Mystic) · fal.ai (Flux) · Replicate · OpenAI | Gemini |
+| **Guiones y prompts** | Claude · Gemini · OpenAI · Grok | Claude |
+| **Imágenes** | Gemini · **Grok Imagine** · Freepik (Mystic) · fal.ai (Flux) · Replicate · OpenAI | Gemini |
 | **Ampliar / reiluminar / estilo** | **Magnific** (Freepik) | Magnific |
-| **Vídeo** | Gemini (Veo) · fal.ai (Kling) · Replicate · Freepik | según presupuesto |
+| **Vídeo** | Gemini (Veo) · **Grok Imagine** · fal.ai (Kling) · Replicate · Freepik | según presupuesto |
 | **Voz y clonado** | **ElevenLabs** · OpenAI TTS · Gemini TTS | ElevenLabs |
 | **Música** | ElevenLabs Music · Replicate · fal.ai | ElevenLabs |
 
@@ -252,6 +267,7 @@ server/
   generator.js   fuente → escaleta → guiones (el kit completo)
   extract.js     PDF/DOCX/EPUB/TXT → texto (lector ZIP propio, sin dependencias)
   web-read.js    una URL → Markdown limpio, con sus imágenes reales
+  labios.js      sincronía labial: quién habla en cada plano y quién calla
   parser.js      markdown con marcadores → episodios y planos
   project.js     estado en disco, multi-proyecto, gestión de material
   studio.js      operaciones de producción y orquestación del montaje
@@ -259,7 +275,7 @@ server/
   voices.js      grabación, limpieza de audio y clonado de voz
   jobs.js        cola en segundo plano con progreso por SSE
   routes.js      API HTTP
-  providers/     gemini · claude · openai · elevenlabs · freepik · fal · replicate
+  providers/     gemini · claude · openai · grok · elevenlabs · freepik · fal · replicate
 public/          interfaz (HTML + JS sin framework, sin build)
 ```
 
@@ -271,6 +287,7 @@ Tres dependencias: `express`, `ffmpeg-static`, `ffprobe-static`. Nada más.
 
 ```bash
 npm run doctor            # entorno, claves y parseo de guiones
+node test-labios.js       # 28 comprobaciones de la sincronía labial y del alta de Grok
 node test-render.js 1     # monta un episodio con material sintético, sin gastar API
 ```
 

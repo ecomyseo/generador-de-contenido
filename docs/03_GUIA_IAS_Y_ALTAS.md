@@ -8,8 +8,8 @@ Guía práctica para decidir dónde gastar y dónde no. Los precios son **órden
 
 | Tarea | Recomendado | Alternativa | Coste relativo |
 |---|---|---|---|
-| **Imágenes** | Google · **Gemini 3 Pro Image** | Freepik (Mystic), fal.ai (Flux), OpenAI | bajo |
-| **Vídeo** | Google · **Veo** | fal.ai / Replicate (Kling) | **muy alto** |
+| **Imágenes** | Google · **Gemini 3 Pro Image** | **Grok Imagine**, Freepik (Mystic), fal.ai (Flux), OpenAI | bajo |
+| **Vídeo** | Google · **Veo** | **Grok Imagine**, fal.ai / Replicate (Kling) | **muy alto** |
 | **Voz en off** | **ElevenLabs** | OpenAI TTS, Gemini TTS | medio |
 | **Música** | **ElevenLabs Music** | Replicate (MusicGen), fal.ai | bajo |
 | **Texto y prompts** | **Claude** | Gemini, OpenAI | muy bajo |
@@ -158,6 +158,25 @@ Freepik reorganiza sus endpoints cada cierto tiempo. Las rutas son **campos de t
 **Cuándo usarlo:** `gpt-image-1` respeta muy bien las instrucciones complejas y es el único que escribe texto legible dentro de la imagen — útil para la **tarjeta de título** del plano 1.2 de cada episodio. Su TTS es correcto y barato, pero por debajo de ElevenLabs en español.
 
 ---
+
+## 5b. Grok Imagine (xAI) — imagen y vídeo con una clave que quizá ya tienes
+
+Si ya usas Grok para escribir, **no hace falta darse de alta otra vez**: la misma `XAI_API_KEY` sirve para imagen y vídeo. En el programa aparecen como dos proveedores (`xAI (Grok)` para texto y `Grok Imagine` para lo visual) porque son endpoints distintos, pero **la clave es una sola**.
+
+1. <https://console.x.ai> → *API Keys* → *Create API key*.
+2. Pégala en **Ajustes → Claves de API → xAI (Grok)**.
+3. En **Ajustes → Proveedores** elige `Grok Imagine` en *Imágenes* o en *Vídeo*.
+
+| | Modelo | Qué da |
+|---|---|---|
+| Imagen | `grok-imagine-image-2.0` | JPEG, hasta 10 variantes por petición, 1k o 2k |
+| Vídeo | `grok-imagine-video-1.5` | 1–15 s, 480p / 720p / 1080p, texto a vídeo **o** imagen a vídeo |
+
+Los dos son **campos de texto** en Ajustes → Modelos: cuando xAI saque el siguiente, se cambia ahí.
+
+> **Su vídeo genera audio propio** —diálogo, ambiente y música—, cosa que ningún otro proveedor del programa hace. **El montaje no lo usa**, y no es un descuido: aquí la duración de cada plano la fija la locución y el clip se repite en bucle para llegar, así que ese audio sonaría cortado. El fichero suelto en `data/` sí lo conserva, por si quieres el clip para otra cosa.
+
+> **El vídeo tarda.** La media son unos 30 s, pero con la cola llena se va a varios minutos. El programa sondea hasta 10 minutos antes de rendirse.
 
 ## 6. fal.ai y Replicate — el catálogo abierto
 

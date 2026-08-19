@@ -77,6 +77,20 @@ Menú **Ayuda → Diagnóstico**: te dice si el motor de vídeo funciona, qué c
 
 Ve a la pestaña **Ajustes → Claves de API**, pega cada clave y pulsa *Guardar*. Se escriben en el fichero `.env` de la carpeta y **no salen de tu ordenador**.
 
+> Si usas **Grok**, con una sola clave (`xAI`) tienes texto, imágenes y vídeo: el mismo sitio cubre las tres cosas.
+
+### Que los personajes muevan la boca cuando toca
+
+En **Ajustes → Estilo → Movimiento de labios**. Existe porque los modelos de vídeo, en cuanto ven una cara, la ponen a hablar —aunque quien hable sea el narrador, que no está en pantalla—. El resultado era gente moviendo los labios sin decir nada, descuadrada con una voz que no era suya.
+
+| Opción | Qué hace |
+|---|---|
+| **Automático** (recomendado) | En los planos de voz en off pide **bocas cerradas y quietas**. Cuando quien habla es un personaje del plano, le pasa **su frase literal** para que los labios cuadren con lo que se va a oír |
+| **Siempre** | Igual, pero avisa también en planos sin gente. Útil si el modelo se inventa caras al fondo |
+| **Nunca** | No añade nada al prompt, como antes |
+
+Funciona solo si el guion marca quién habla (`[VOZ:BRUNO]`). Con narración a secas, lo que hace es asegurarse de que **nadie** mueva la boca.
+
 No hacen falta todas. Con **una** ya puedes empezar. La combinación mínima recomendada:
 
 | Quiero… | Necesito |

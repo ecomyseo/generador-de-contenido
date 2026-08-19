@@ -1,6 +1,6 @@
 {
   "name": "generador-de-contenido",
-  "version": "1.0.0",
+  "version": "0.1.0",
   "description": "Genera guiones con IA desde un libro, un tema o tu propio codigo; crea imagenes, voz, musica y video; y monta el episodio final con ffmpeg.",
   "author": "Ecom Experts <ecomyseo@gmail.com>",
   "license": "AFL-3.0",

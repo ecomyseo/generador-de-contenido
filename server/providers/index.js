@@ -24,6 +24,7 @@ const REGISTRY = {
     replicate: require('./replicate'),
     fal: require('./fal'),
     freepik: require('./freepik'),
+    grok: require('./grok'),
 
     /* Imagenes y voz en tu propio ordenador. */
     automatic1111: localMedia.automatic1111,

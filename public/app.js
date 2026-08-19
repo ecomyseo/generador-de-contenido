@@ -2943,7 +2943,7 @@ const KEY_INFO = {
     groq: ['Groq — muy rapido y barato', 'https://console.groq.com/keys'],
     deepseek: ['DeepSeek — muy barato', 'https://platform.deepseek.com/api_keys'],
     mistral: ['Mistral — europeo', 'https://console.mistral.ai/api-keys'],
-    xai: ['xAI (Grok)', 'https://console.x.ai'],
+    xai: ['xAI (Grok) — texto, y tambien imagen y video con Grok Imagine', 'https://console.x.ai'],
     together: ['Together AI — modelos abiertos', 'https://api.together.ai/settings/api-keys'],
     custom: ['Otro servicio compatible con OpenAI', 'https://platform.openai.com/docs/api-reference'],
 };
@@ -3108,6 +3108,9 @@ function renderSettings() {
         claudeText: 'Claude · texto', elevenVoiceModel: 'ElevenLabs · voz', elevenMusicModel: 'ElevenLabs · musica',
         replicateImage: 'Replicate · imagen', replicateVideo: 'Replicate · video', replicateMusic: 'Replicate · musica',
         falImage: 'fal · imagen', falVideo: 'fal · video', falMusic: 'fal · musica',
+        grokImage: 'Grok Imagine · imagen', grokVideo: 'Grok Imagine · video (lleva audio propio)',
+        grokImageResolution: 'Grok Imagine · resolucion de imagen (1k / 2k)',
+        grokVideoResolution: 'Grok Imagine · resolucion de video (480p / 720p / 1080p)',
     };
     document.getElementById('modelBox').innerHTML = Object.entries(modelLabels).map(([k, label]) => `
     <label class="field"><span>${label}</span><input type="text" data-model="${k}" value="${esc(s.models[k] || '')}"></label>`).join('');
@@ -3151,6 +3154,13 @@ function renderSettings() {
     <label class="field"><span>Prompt negativo</span><textarea rows="2" data-style="imageNegative">${esc(s.style.imageNegative)}</textarea>
       <span class="hint">Solo lo usan Flux (fal.ai / Replicate). Google Imagen 4 ya no admite prompt negativo y lo ignora.</span></label>
     <label class="field"><span>Sufijo de movimiento para los clips</span><textarea rows="2" data-style="videoSuffix">${esc(s.style.videoSuffix)}</textarea></label>
+    <label class="field"><span>Movimiento de labios en los clips</span>
+      <select data-style="lipSync">
+        <option value="auto"${(s.style.lipSync || 'auto') === 'auto' ? ' selected' : ''}>Automatico — bocas quietas en voz en off, sincronizadas cuando un personaje habla</option>
+        <option value="siempre"${s.style.lipSync === 'siempre' ? ' selected' : ''}>Siempre — avisa tambien en planos sin gente</option>
+        <option value="nunca"${s.style.lipSync === 'nunca' ? ' selected' : ''}>Nunca — no anadir nada al prompt</option>
+      </select>
+      <span class="hint">Los modelos de video, si ven una cara, la hacen hablar. En un documental la voz es de un narrador que no esta en pantalla, asi que se les dice expresamente que no muevan la boca. Y cuando quien habla SI es un personaje del plano, se les pasa su frase literal para que los labios cuadren con lo que se va a oir.</span></label>
     <div class="grid-3">
       <label class="field"><span>Relacion de aspecto</span><input type="text" data-style="aspect" value="${esc(s.style.aspect)}"></label>
       <label class="field"><span>Variantes por plano</span><input type="number" min="1" max="4" data-style="variantsPerShot" value="${s.style.variantsPerShot}"></label>

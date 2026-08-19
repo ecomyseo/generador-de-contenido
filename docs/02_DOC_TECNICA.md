@@ -38,7 +38,8 @@ generador-de-contenido/
 │       ├── claude.js       Messages API (texto)
 │       ├── replicate.js    Flux · Kling · MusicGen (predicciones con sondeo)
 │       ├── fal.js          Flux · Kling · Veo · audio (síncrono)
-│       └── freepik.js      MAGNIFIC: upscale, relight, style · Mystic · Kling
+│       ├── freepik.js      MAGNIFIC: upscale, relight, style · Mystic · Kling
+│       └── grok.js         Grok Imagine de xAI: imagen y vídeo (vídeo asíncrono)
 │
 ├── public/                 index.html · app.js · styles.css
 ├── docs/                   Esta documentación
@@ -150,6 +151,38 @@ Cada proveedor exporta `{ id, name, caps, ...métodos }`. El registro enruta cap
 | `text` | `text` | `{system, prompt, maxTokens}` | `string` |
 
 `providers.call(cap, args, forzado?)` resuelve el proveedor desde `settings.providers[cap]`, comprueba que hay clave y lanza un error legible si no. Añadir un proveedor nuevo = un fichero en `providers/` + una línea en el registro.
+
+### `xai` y `grok`: dos identificadores, un solo servicio
+
+Son la misma empresa y la **misma clave** (`XAI_API_KEY`), pero endpoints que no se parecen en nada:
+
+| id | Endpoint | Fichero | Capacidades |
+|---|---|---|---|
+| `xai` | `/v1/chat/completions` | `providers/openai-compat.js` | texto, visión |
+| `grok` | `/v1/images/generations` y `/v1/videos/generations` | `providers/grok.js` | imagen, vídeo |
+
+La parte visual **no habla el dialecto de `/chat/completions`**, así que no cabía en el motor compatible. El vídeo además es **asíncrono**: la petición devuelve un `request_id` y hay que sondear `GET /v1/videos/{id}` hasta que `status` pasa a `done`.
+
+`grok.js` copia de `gemini.js` el patrón de **reintento tolerante**: xAI retoca los parámetros de Imagine cada pocas semanas y responde 400 nombrando el que ya no vale; en vez de dejar el lote muerto se quita ese campo opcional y se repite. `model` y `prompt` no se tocan nunca.
+
+**Su vídeo trae audio propio** (diálogo, ambiente y música) y el montaje lo **descarta a propósito**: la duración del plano la fija la locución y el clip se estira con `-stream_loop`, así que su audio sonaría entrecortado. El clip suelto de `data/` sí lo conserva. Se anota en `entry.tieneAudio` y se avisa por pantalla.
+
+### `labios.js` — sincronía labial en los prompts de vídeo
+
+Los modelos de vídeo, cuando ven una cara, la hacen hablar. Siempre. En un documental la voz es de un narrador que **no está en pantalla**, así que lo que salía era un personaje moviendo la boca sin decir nada y desincronizado con una voz que no es suya.
+
+Cada plano ya sabe quién habla en cada bloque (`shot.speakers` va en paralelo a `shot.narration`), así que se puede distinguir el caso y decírselo al modelo:
+
+| `speakers[i]` | Qué se le pide al modelo |
+|---|---|
+| `null` o `NARRADOR` | Voz en off: **todas las bocas cerradas y quietas.** La cara vive por los ojos, el parpadeo y la respiración |
+| un personaje | Labios, mandíbula y lengua **sincronizados con su frase literal**, en el idioma del audio |
+
+El bloque va **al final del prompt**, detrás del estilo: es la instrucción que más se incumple y lo último que se lee pesa más. El texto hablado va literal y en su idioma, que es justo lo que determina la forma de la boca; las instrucciones van en inglés, que es lo que entienden los modelos.
+
+Se controla en **Ajustes → Estilo → Movimiento de labios** (`style.lipSync`): `auto` (solo si hay caras), `siempre` o `nunca`. Si algo falla al componerlo, se anima **sin** la nota en vez de tumbar la generación del clip.
+
+Pruebas: `node test-labios.js` (28 comprobaciones, sin gastar API).
 
 ### 4.2 Detalles por proveedor
 

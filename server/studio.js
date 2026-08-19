@@ -76,7 +76,7 @@ function composeImagePrompt(shot, settings) {
     return suffix ? `${base}${base.endsWith('.') ? '' : '.'} ${suffix}` : base;
 }
 
-function composeVideoPrompt(shot, settings) {
+function composeVideoPrompt(shot, settings, segundos) {
     const suffix = (settings.style.videoSuffix || '').trim();
     const camera = (shot.camera || '').trim();
     const base = (shot.videoPrompt || shot.imagePrompt || '').trim();
@@ -87,6 +87,22 @@ function composeVideoPrompt(shot, settings) {
     if (suffix) {
         parts.push(suffix);
     }
+
+    /* Sincronia labial. Va DETRAS del estilo a proposito: es la instruccion que
+       mas se incumple, y lo ultimo que se lee es lo que mas peso tiene.
+
+       Si algo falla aqui (un reparto a medio escribir, un plano importado sin
+       hablantes) NO se tumba la generacion del clip: se anima sin la nota de
+       labios, que es exactamente como funcionaba antes. */
+    try {
+        const labios = require('./labios').paraPrompt(shot, settings, null, segundos);
+        if (labios) {
+            parts.push(labios);
+        }
+    } catch (err) {
+        console.warn('[studio] no se pudo componer la sincronia labial:', err.message);
+    }
+
     return parts.join(' ');
 }
 
@@ -428,8 +444,8 @@ async function generateShotVideo({ epN, shotId, providerId, promptOverride, dura
     if (promptOverride) {
         shot.videoPrompt = promptOverride;
     }
-    const prompt = composeVideoPrompt(shot, settings);
     const seconds = Number(durationSec) || shot.suggestedDuration || 6;
+    const prompt = composeVideoPrompt(shot, settings, seconds);
 
     /* El clip se anima a partir de la imagen ELEGIDA del plano, que ya se
        genero con las fotos de los personajes: la coherencia de cara viaja sola
@@ -479,8 +495,19 @@ async function generateShotVideo({ epN, shotId, providerId, promptOverride, dura
         model: res.model,
         prompt,
         duration,
+        tieneAudio: Boolean(res.tieneAudio),
         createdAt: new Date().toISOString(),
     };
+
+    /* Grok Imagine entrega el clip CON audio. El montaje lo descarta a
+       proposito (ver el "-an" de ffmpeg.js): el plano dura lo que dura la
+       locucion y el clip se repite en bucle para llegar, asi que su audio
+       sonaria cortado. Se avisa para que no parezca que se ha perdido. */
+    if (entry.tieneAudio && ctx) {
+        ctx.log('  nota: el clip trae audio propio; el montaje usa la locucion y lo descarta '
+            + '(el fichero suelto en data/ si lo conserva)');
+    }
+
     shot.videos.unshift(entry);
     if (!shot.selectedVideo) {
         shot.selectedVideo = entry.file;

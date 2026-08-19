@@ -138,6 +138,10 @@ const DEFAULT_SETTINGS = {
         openaiTts: 'gpt-4o-mini-tts',
         openaiText: 'gpt-4o-mini',
         claudeText: 'claude-sonnet-5',
+        grokImage: 'grok-imagine-image-2.0',
+        grokVideo: 'grok-imagine-video-1.5',
+        grokImageResolution: '2k',      // 1k o 2k
+        grokVideoResolution: '720p',    // 480p, 720p o 1080p
         elevenVoiceModel: 'eleven_multilingual_v2',
         elevenMusicModel: 'music_v1',
         replicateImage: 'black-forest-labs/flux-1.1-pro',
@@ -156,6 +160,11 @@ const DEFAULT_SETTINGS = {
         videoSuffix: 'subtle natural motion (dust, drifting smoke, flowing water, flickering light, breathing crowd), no camera shake, cinematic, photorealistic, 16:9',
         aspect: '16:9',
         variantsPerShot: 3,
+        /* Sincronia labial en los prompts de video:
+           auto    = solo cuando hay personajes o caras en el plano (recomendado)
+           siempre = tambien en planos sin gente, para blindar la voz en off
+           nunca   = como antes, sin ninguna nota de labios */
+        lipSync: 'auto',
     },
     /* Direccion y modelo de cada servicio compatible con OpenAI (locales y en
        la nube). Vacio = se usa el valor de fabrica del catalogo. */
@@ -321,6 +330,9 @@ const KEY_ENV = {
     deepseek: 'DEEPSEEK_API_KEY',
     mistral: 'MISTRAL_API_KEY',
     xai: 'XAI_API_KEY',
+    /* Grok Imagine (imagen y video) usa la MISMA clave que el Grok de texto.
+       Son dos entradas porque son endpoints distintos, no dos servicios. */
+    grok: 'XAI_API_KEY',
     together: 'TOGETHER_API_KEY',
     custom: 'CUSTOM_API_KEY',
 };
