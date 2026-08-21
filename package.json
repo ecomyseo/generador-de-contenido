@@ -175,5 +175,13 @@
         "to": "bin"
       }
     ]
-  }
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ecomyseo/generador-de-contenido.git"
+  },
+  "bugs": {
+    "url": "https://github.com/ecomyseo/generador-de-contenido/issues"
+  },
+  "homepage": "https://github.com/ecomyseo/generador-de-contenido"
 }
