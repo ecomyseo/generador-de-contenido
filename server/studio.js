@@ -616,6 +616,7 @@ async function generateShotVideo({ epN, shotId, providerId, promptOverride, dura
 /* ------------------------------------------------------------------ voz -- */
 
 async function generateShotVoice({ epN, shotId, providerId, voiceId, textOverride, lang, ctx }) {
+    const settings = getSettings();
     const i18n = require('./idiomas');
     const { episode, shot } = project.getShot(epN, shotId);
     const cfg = i18n.del();
@@ -704,6 +705,18 @@ async function generateShotVoice({ epN, shotId, providerId, voiceId, textOverrid
         await ff.concatAudio(trozos, destinoAbs, { onLog: ctx && ctx.log });
 
         const relUnido = project.rel(destinoAbs);
+
+        /* Los proveedores de voz a veces devuelven medio segundo de nada antes
+           de la primera palabra. Como la duracion del plano sale de aqui, ese
+           silencio se sumaba al que ya pone el programa y el episodio se iba
+           haciendo mas lento plano a plano sin que se supiera por que. */
+        if (settings.render.recortarSilencio !== false) {
+            const quitado = await ff.recortarSilencioInicial(destinoAbs, ctx && ctx.log);
+            if (quitado && ctx) {
+                ctx.log(`  ${shotId}: quitados ${quitado.toFixed(2)} s de silencio al principio de la locucion`);
+            }
+        }
+
         const dur = await ff.probeDuration(destinoAbs);
         version.voiceFile = relUnido;
         version.voiceDuration = dur;
@@ -728,6 +741,16 @@ async function generateShotVoice({ epN, shotId, providerId, voiceId, textOverrid
     }, (unica && unica.provider) || providerId);
     const name = `${shotId}_${destino}_${project.stamp()}.${res.ext || 'mp3'}`;
     const relPath = project.saveAsset(epN, 'voice', name, res.buffer);
+
+    /* Ver el comentario del camino de varias voces: el silencio inicial se
+       quita ANTES de medir, o la duracion guardada no valdria. */
+    if (settings.render.recortarSilencio !== false) {
+        const quitado = await ff.recortarSilencioInicial(project.abs(relPath), ctx && ctx.log);
+        if (quitado && ctx) {
+            ctx.log(`  ${shotId}: quitados ${quitado.toFixed(2)} s de silencio al principio de la locucion`);
+        }
+    }
+
     const duration = await ff.probeDuration(project.abs(relPath));
 
     version.voiceFile = relPath;
@@ -882,7 +905,18 @@ function buildTimeline(episode, lang) {
 /* ---------------------------------------------------------------- render -- */
 
 async function renderEpisode({ epN, ctx, options = {} }) {
-    const settings = getSettings();
+    let settings = getSettings();
+
+    /* BORRADOR: se pide por montaje, no se guarda en Ajustes. Se CLONA antes
+       de tocarlo: `getSettings()` devuelve el objeto real y de compartirlo se
+       quedaria el modo borrador puesto para siempre, sin que nadie lo hubiera
+       elegido y sin forma evidente de quitarlo. */
+    if (options.borrador) {
+        settings = Object.assign({}, settings, {
+            render: Object.assign({}, settings.render, { borrador: true }),
+        });
+        ctx.log('BORRADOR: un tercio de lado y el codificador a toda velocidad. Para verlo, no para publicarlo.');
+    }
     const episode = project.getEpisode(epN);
     const outDir = project.outputDir();
 
@@ -1090,13 +1124,24 @@ async function renderUnFormato({ epN, episode, settings, formato, ctx, options, 
         ctx.log(`${reutilizados} de ${trabajos.length} planos estaban ya montados y sin cambios: reaprovechados.`);
     }
 
-    /* 2. Segmentos de audio */
+    /* 2. Segmentos de audio.
+       Va en DOS FASES a proposito:
+
+       (a) Rehacer las locuciones que falten. EN SERIE y de una en una, porque
+           cada una es una llamada de pago al proveedor de voz: lanzarlas en
+           paralelo multiplicaria el gasto por sorpresa y ademas se comeria
+           cualquier limite de peticiones por minuto.
+
+       (b) Montar las pistas con ffmpeg. Eso si va en paralelo: es local, no
+           cuesta nada y con 200 planos eran minutos esperando por gusto. */
     const audioSegments = [];
+    const vocesPorPlano = new Array(episode.shots.length).fill(null);
+
     for (let i = 0; i < episode.shots.length; i++) {
         const shot = episode.shots[i];
         const item = timeline[i];
         let voiceFile = item.voiceFile ? project.abs(item.voiceFile) : null;
-        paso(57 + (i / episode.shots.length) * 12, `Audio ${i + 1}/${episode.shots.length}`);
+        paso(57 + (i / episode.shots.length) * 6, `Comprobando audio ${i + 1}/${episode.shots.length}`);
 
         /* SI EL PLANO DICE TENER VOZ Y EL FICHERO NO ESTA, SE VUELVE A LOCUTAR.
            Pasa cuando se ha vaciado la carpeta de material a mano, o cuando el
@@ -1121,31 +1166,50 @@ async function renderUnFormato({ epN, episode, settings, formato, ctx, options, 
             }
         }
 
-        const sonido = shot.soundFile ? project.abs(shot.soundFile) : null;
-        const volumen = Number(settings.render.soundVolume) || 0.18;
-
-        /* Igual que con el video: si nada de lo que le afecta ha cambiado, se
-           reutiliza. Cuesta menos que un segmento de video, pero con 200 planos
-           tambien son minutos. */
-        const huellaA = cache.huellaAudio({
-            voiceFile, duration: item.duration, padStart: item.padStart,
-            soundFile: sonido, soundVolume: volumen,
-        });
-        const guardadoA = cache.sirve(buildDir, manifiesto, 'audio', i, huellaA);
-        if (guardadoA) {
-            audioSegments.push(guardadoA);
-            continue;
-        }
-
-        const hechoA = await ff.renderShotAudio({
-            voiceFile, duration: item.duration, padStart: item.padStart, index: i, buildDir,
-            // Efecto de sonido del plano, si lo tiene, mezclado bajo la voz.
-            soundFile: sonido,
-            soundVolume: volumen,
-        });
-        cache.anotar(manifiesto, 'audio', i, huellaA, hechoA);
-        audioSegments.push(hechoA);
+        vocesPorPlano[i] = voiceFile;
     }
+
+    /* (b) Ya se sabe que voz lleva cada plano: a montar pistas, varias a la vez. */
+    let audioReusados = 0;
+    const pistas = await enParalelo(
+        episode.shots.map((shot, i) => ({ shot, item: timeline[i], i })),
+        enVuelo,
+        async (t) => {
+            if (ctx.isCancelled()) {
+                throw new Error('Cancelado por el usuario');
+            }
+            const { shot, item, i } = t;
+            const voiceFile = vocesPorPlano[i];
+            const sonido = shot.soundFile ? project.abs(shot.soundFile) : null;
+            const volumen = Number(settings.render.soundVolume) || 0.18;
+
+            /* Igual que con el video: si nada de lo que le afecta ha cambiado,
+               se reutiliza. */
+            const huellaA = cache.huellaAudio({
+                voiceFile, duration: item.duration, padStart: item.padStart,
+                soundFile: sonido, soundVolume: volumen,
+            });
+            const guardadoA = cache.sirve(buildDir, manifiesto, 'audio', i, huellaA);
+            if (guardadoA) {
+                audioReusados += 1;
+                return guardadoA;
+            }
+
+            const hechoA = await ff.renderShotAudio({
+                voiceFile, duration: item.duration, padStart: item.padStart, index: i, buildDir,
+                // Efecto de sonido del plano, si lo tiene, mezclado bajo la voz.
+                soundFile: sonido,
+                soundVolume: volumen,
+            });
+            cache.anotar(manifiesto, 'audio', i, huellaA, hechoA);
+            return hechoA;
+        },
+        (hechos, total) => {
+            paso(63 + (hechos / total) * 6, `${hechos}/${total} pistas de audio`
+                + (audioReusados ? ` · ${audioReusados} reaprovechadas` : ''));
+        });
+
+    audioSegments.push(...pistas);
     cache.guardar(buildDir, manifiesto);
 
     /* 3. Concatenar */

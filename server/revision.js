@@ -99,6 +99,7 @@ function revisar(episode, lang) {
     const vozPerdida = [];
     const mudosAdrede = [];
     const larguisimos = [];
+    const mudos = [];
 
     for (let i = 0; i < shots.length; i++) {
         const shot = shots[i];
@@ -141,6 +142,18 @@ function revisar(episode, lang) {
             sinVoz.push(etiqueta);
         } else if (!fs.existsSync(voz)) {
             vozPerdida.push(etiqueta);
+        } else {
+            /* Un audio que pesa cuatro bytes por segundo es silencio: la
+               generacion salio mal y el plano va a ir mudo sin que nada falle.
+               Se mira el TAMANO y no el nivel real porque medirlo de verdad son
+               200 llamadas a ffprobe y esto tiene que ir en un segundo. */
+            try {
+                const bytes = fs.statSync(voz).size;
+                const seg = Number(version.voiceDuration) || 0;
+                if (seg > 1 && bytes / seg < 600) {
+                    mudos.push(etiqueta);
+                }
+            } catch (err) { /* si no se puede mirar, no se dice nada */ }
         }
     }
 
@@ -212,6 +225,16 @@ function revisar(episode, lang) {
             detalle: lista(vozPerdida) + '.',
             consejo: 'El montaje las volvera a generar solo, pero eso CUESTA dinero en el proveedor de voz.',
             planos: vozPerdida,
+        });
+    }
+
+    if (mudos.length) {
+        problemas.push({
+            nivel: 'aviso', clave: 'audio-mudo',
+            titulo: `${mudos.length} locucion${mudos.length > 1 ? 'es practicamente mudas' : ' practicamente muda'}`,
+            detalle: `El audio existe pero casi no suena: ${lista(mudos)}.`,
+            consejo: 'Escuchalos antes de montar. Suele ser una generacion que salio mal y hay que repetir.',
+            planos: mudos,
         });
     }
 

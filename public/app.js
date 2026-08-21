@@ -1159,6 +1159,10 @@ function shotHtml(shot, t) {
         <div class="row" style="margin-top:6px" ${shot.kind === 'screenshot' ? 'hidden' : ''}>
           <button class="small" data-gen-video="${esc(shot.id)}" ${shot.selectedImage ? '' : 'disabled title="Genera antes una imagen"'}>Animar (${shot.suggestedDuration || 6}s)</button>
           <button class="small" data-previo-plano="${esc(shot.id)}" title="Ver SOLO este plano: la imagen a pantalla completa con su locucion. No codifica nada.">👁 Ver este plano</button>
+          <select class="small" data-fit-plano="${esc(shot.id)}" title="Como encajar la imagen en el lienzo SOLO en este plano. El global esta en Ajustes.">
+            ${[['', 'Encaje: el de Ajustes'], ['cover', 'Encaje: recortar'], ['blur', 'Encaje: entera + fondo'], ['pad', 'Encaje: entera + barras']]
+              .map(([v, txt]) => `<option value="${v}"${(shot.fit || '') === v ? ' selected' : ''}>${txt}</option>`).join('')}
+          </select>
           <button class="small" data-improve-video="${esc(shot.id)}">Mejorar prompt con IA</button>
           ${shot.selectedVideo ? `<button class="small danger" data-unpick-video="${esc(shot.id)}">Usar solo la imagen</button>` : ''}
         </div>
@@ -1360,6 +1364,16 @@ function bindShot(shot) {
     /* Previo de un solo plano. */
     root.querySelectorAll('[data-previo-plano]').forEach((el) => {
         el.onclick = () => abrirPrevio(el.dataset.previoPlano);
+    });
+
+    /* Encaje solo para este plano. */
+    root.querySelectorAll('[data-fit-plano]').forEach((el) => {
+        el.onchange = async () => {
+            try {
+                await post(`/episode/${ep}/shot/${shot.id}`, { fit: el.value || null });
+                toast(el.value ? 'Encaje de este plano: ' + el.value : 'Este plano vuelve al encaje de Ajustes', 'ok');
+            } catch (err) { fail(err); }
+        };
     });
 
     /* Reordenar las imagenes del plano arrastrandolas.
@@ -2862,6 +2876,52 @@ document.getElementById('btnTraducirTodos').onclick = async () => {
     try {
         await post(`/episode/${state.epN}/traducir`, {});
         toast('Traduciendo a todos los idiomas…', 'ok');
+        showView('jobs');
+    } catch (err) { fail(err); }
+};
+
+/* BORRADOR. Monta de verdad, pero a un tercio de lado y con el codificador a
+   toda pastilla: para comprobar si el ritmo se sostiene o si una imagen
+   desentona no hace falta 1080p ni media hora de espera. */
+document.getElementById('btnBorrador').onclick = async () => {
+    try {
+        const lang = idiomaViendo();
+        const seguir = await confirmarMontaje(state.epN, lang);
+        if (!seguir) {
+            return toast('Cancelado.', 'err');
+        }
+        await post(`/episode/${state.epN}/render`, {
+            lang,
+            forzar: true,
+            borrador: true,
+            /* En borrador NO se queman rotulos ni subtitulos: eso obliga a
+               recodificar el episodio entero una segunda vez, que es justo lo
+               que se quiere evitar aqui. */
+            burnTitles: false,
+            burnSubtitles: false,
+        });
+        toast('Borrador encolado. Sale en una fraccion del tiempo del montaje bueno.', 'ok');
+        showView('jobs');
+    } catch (err) { fail(err); }
+};
+
+/* Montar TODOS los episodios en una sola tanda. */
+document.getElementById('btnRenderTodos').onclick = async () => {
+    const cuantos = (state.project && state.project.episodes ? state.project.episodes.length : 0);
+    if (!window.confirm(
+        `Se van a montar ${cuantos || 'todos los'} episodios, uno detras de otro.\n\n`
+        + 'Puede llevar horas. Si alguno falla, se sigue con los demas.\n\nSeguir?')) {
+        return;
+    }
+    try {
+        await post('/render-todos', {
+            lang: idiomaViendo(),
+            forzar: true,
+            burnTitles: document.getElementById('chkBurnTitles').checked,
+            burnSubtitles: document.getElementById('chkBurnSubs').checked,
+            orientation: document.getElementById('selOrientacion').value || undefined,
+        });
+        toast('Tanda encolada. Mira la pestana Trabajos.', 'ok');
         showView('jobs');
     } catch (err) { fail(err); }
 };

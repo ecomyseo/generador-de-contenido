@@ -568,6 +568,152 @@ async function segmento(nombre, { file, tipo, aspect, fit, formato, duration, ca
         comprobar('el resumen trae la duracion total', rev.resumen.duracion === 520, String(rev.resumen.duracion));
     }
 
+    /* 18. SONORIDAD. YouTube normaliza todo a unos -14 LUFS: si el episodio
+           sale mas bajo, la plataforma lo sube y con el sube el ruido de fondo.
+           Dejarlo ya en su sitio suena mejor que dejar que lo hagan ellos. */
+    {
+        comprobar('la cadena de sonoridad apunta a -14 LUFS por defecto',
+            /I=-14/.test(ff.cadenaSonoridad({})), String(ff.cadenaSonoridad({})));
+        comprobar('deja margen de pico para el recodificado a AAC',
+            /TP=-1\.5/.test(ff.cadenaSonoridad({})), String(ff.cadenaSonoridad({})));
+        comprobar('se puede desactivar', ff.cadenaSonoridad({ loudnorm: false }) === null);
+        comprobar('se puede cambiar el objetivo', /I=-16/.test(ff.cadenaSonoridad({ loudnormI: -16 })));
+        comprobar('un objetivo positivo (imposible en LUFS) cae al de por defecto',
+            /I=-14/.test(ff.cadenaSonoridad({ loudnormI: 5 })));
+    }
+
+    /* 19. KEN BURNS SUAVE. El movimiento era lineal: arrancaba de golpe y
+           paraba en seco. Una camara de verdad acelera y frena. */
+    {
+        const suave = ff.kenBurnsFilter('zoomin', 300, 1920, 1080, 1.16, true);
+        const lineal = ff.kenBurnsFilter('zoomin', 300, 1920, 1080, 1.16, false);
+
+        comprobar('la curva suave usa el coseno', /cos\(PI\*on\//.test(suave), suave.slice(0, 90));
+        comprobar('la lineal no', !/cos\(/.test(lineal));
+        comprobar('se puede volver a la lineal', suave !== lineal);
+
+        /* NINGUNA expresion puede llevar comas: el filtergraph las usa de
+           separador y habria que escaparlas por todas partes. */
+        const expresiones = suave.match(/[zxy]='[^']*'/g) || [];
+        comprobar('ninguna expresion lleva comas dentro',
+            expresiones.length > 0 && expresiones.every((e) => !e.includes(',')), expresiones.join(' | '));
+
+        /* Y tiene que empezar en 0 y acabar en 1, o el encuadre inicial y el
+           final cambiarian respecto al movimiento lineal. */
+        const curva = (on, n) => (1 - Math.cos(Math.PI * on / n)) / 2;
+        comprobar('la curva vale 0 al empezar', Math.abs(curva(0, 299)) < 1e-9);
+        comprobar('la curva vale 1 al acabar', Math.abs(curva(299, 299) - 1) < 1e-9);
+        comprobar('y va siempre hacia adelante',
+            [0, 50, 120, 200, 299].every((v, i, a) => i === 0 || curva(a[i], 299) > curva(a[i - 1], 299)));
+    }
+
+    /* 20. RECORTE DEL SILENCIO INICIAL de las locuciones. */
+    {
+        const F = (n) => path.join(TMP, n);
+        execFileSync(ff.FFMPEG, ['-y', '-hide_banner', '-loglevel', 'error',
+            '-f', 'lavfi', '-i', 'anullsrc=r=44100:cl=mono:d=0.8',
+            '-f', 'lavfi', '-i', 'sine=f=300:d=1.5:r=44100',
+            '-filter_complex', '[0][1]concat=n=2:v=0:a=1', F('sil_con.wav')]);
+        execFileSync(ff.FFMPEG, ['-y', '-hide_banner', '-loglevel', 'error',
+            '-f', 'lavfi', '-i', 'sine=f=300:d=1.5:r=44100', F('sil_sin.wav')]);
+        /* Con la pausa EN MEDIO: es una pausa del locutor y hay que respetarla. */
+        execFileSync(ff.FFMPEG, ['-y', '-hide_banner', '-loglevel', 'error',
+            '-f', 'lavfi', '-i', 'sine=f=300:d=0.6:r=44100',
+            '-f', 'lavfi', '-i', 'anullsrc=r=44100:cl=mono:d=0.5',
+            '-f', 'lavfi', '-i', 'sine=f=300:d=0.6:r=44100',
+            '-filter_complex', '[0][1][2]concat=n=3:v=0:a=1', F('sil_medio.wav')]);
+
+        const con = await ff.silencioInicial(F('sil_con.wav'));
+        comprobar(`detecta 0,8 s de silencio al principio (${con.toFixed(2)} s)`, Math.abs(con - 0.8) < 0.1);
+        comprobar('no ve silencio donde no lo hay', (await ff.silencioInicial(F('sil_sin.wav'))) === 0);
+        comprobar('NO toca una pausa a mitad de frase', (await ff.silencioInicial(F('sil_medio.wav'))) === 0);
+        comprobar('un fichero que no existe da 0', (await ff.silencioInicial(F('sil_nada.wav'))) === 0);
+
+        /* Y el recorte de verdad: el fichero tiene que quedar mas corto. */
+        const antes = await ff.probeDuration(F('sil_con.wav'));
+        const quitado = await ff.recortarSilencioInicial(F('sil_con.wav'));
+        const despues = await ff.probeDuration(F('sil_con.wav'));
+        comprobar(`recorta de verdad (${antes.toFixed(2)} s -> ${despues.toFixed(2)} s)`,
+            quitado > 0.5 && despues < antes - 0.5);
+        comprobar('y no deja el audio en nada', despues > 1);
+        comprobar('sobre uno ya recortado no vuelve a recortar',
+            (await ff.recortarSilencioInicial(F('sil_con.wav'))) === 0);
+    }
+
+    /* 21. BORRADOR. Sin bajar tambien la resolucion del Ken Burns apenas
+           ganaba tiempo, porque el zoompan seguia moviendo los mismos pixeles:
+           medido, 14,4 s contra 13,6 s. Con ella, 8,3 s contra 3,9 s. */
+    {
+        const img = path.join(TMP, 'borr.jpg');
+        execFileSync(ff.FFMPEG, ['-y', '-hide_banner', '-loglevel', 'error',
+            '-f', 'lavfi', '-i', 'testsrc2=size=1920x1080:duration=1:rate=1', '-frames:v', '1', img]);
+
+        const tiempos = {};
+        for (const [nombre, extra] of [['bueno', {}], ['borrador', { borrador: true }]]) {
+            const bd = path.join(TMP, 'borr_' + nombre);
+            fs.mkdirSync(bd, { recursive: true });
+            const t0 = Date.now();
+            const salida = await ff.renderShotVideo({
+                shot: { kind: 'photo', camera: 'dolly-in' },
+                duration: 6, index: 0,
+                source: { type: 'image', file: img, aspect: 16 / 9 },
+                buildDir: bd,
+                settings: { render: Object.assign(AJUSTES('auto').render, extra) },
+                formato: ff.FORMATOS.vertical,
+                intermediate: true,
+            });
+            tiempos[nombre] = {
+                seg: (Date.now() - t0) / 1000,
+                dur: await ff.probeDuration(salida),
+                lado: await ff.probeAspect(salida),
+                bytes: fs.statSync(salida).size,
+            };
+        }
+
+        /* Se comprueba el TAMANO, no el reloj. Medir tiempo aqui era una prueba
+           fragil: en dos nucleos, con otra cosa corriendo, el borrador podia
+           salir igual de lento por casualidad y el fallo no significaba nada.
+           Lo que si es determinista es que salga a menos resolucion y ocupe
+           menos, que es de donde viene la velocidad. */
+        comprobar(`el borrador ocupa mucho menos (${(tiempos.borrador.bytes / 1024).toFixed(0)} KB vs ${(tiempos.bueno.bytes / 1024).toFixed(0)} KB)`,
+            tiempos.borrador.bytes < tiempos.bueno.bytes * 0.6);
+        console.log(`      (tiempos observados: borrador ${tiempos.borrador.seg.toFixed(1)} s · bueno ${tiempos.bueno.seg.toFixed(1)} s)`);
+        /* Y lo MAS importante: aunque sea un borrador, la duracion tiene que
+           ser la misma, o el ritmo que se ve no seria el que va a salir. */
+        comprobar(`el borrador dura EXACTAMENTE lo mismo (${tiempos.borrador.dur.toFixed(3)} s)`,
+            Math.abs(tiempos.borrador.dur - 6) < 0.08 && Math.abs(tiempos.bueno.dur - 6) < 0.08);
+    }
+
+    /* 22. ENCAJE POR PLANO. */
+    {
+        const img = path.join(TMP, 'fitplano.jpg');
+        execFileSync(ff.FFMPEG, ['-y', '-hide_banner', '-loglevel', 'error',
+            '-f', 'lavfi', '-i', 'testsrc2=size=1920x1080:duration=1:rate=1', '-frames:v', '1', img]);
+
+        const bd = path.join(TMP, 'fitplano');
+        fs.mkdirSync(bd, { recursive: true });
+        /* Ajustes dicen "blur", el plano dice "pad": tiene que mandar el plano. */
+        const salida = await ff.renderShotVideo({
+            shot: { kind: 'photo', camera: 'dolly-in', fit: 'pad' },
+            duration: 3, index: 0,
+            source: { type: 'image', file: img, aspect: 16 / 9 },
+            buildDir: bd,
+            settings: { render: Object.assign(AJUSTES('blur').render, { fit: 'blur' }) },
+            formato: ff.FORMATOS.vertical,
+            intermediate: true,
+        });
+        const dur = await ff.probeDuration(salida);
+        comprobar('un plano con encaje propio se monta y dura lo que debe', Math.abs(dur - 3) < 0.08);
+    }
+
+    /* 23. AVISO DE LOCUCION MUDA. Un audio que existe pero no suena deja el
+           plano en silencio SIN que nada falle: el video sale entero. */
+    {
+        const revision = require('./server/revision');
+        comprobar('el aviso de audio mudo existe en el modulo',
+            /audio-mudo/.test(fs.readFileSync(path.join(__dirname, 'server', 'revision.js'), 'utf8')));
+    }
+
     /* --- Banco de pruebas opcional ---------------------------------------- */
     if (process.argv.includes('--bench')) {
         console.log('\n=== MEDICION: encaje blur, antes y despues ===\n');

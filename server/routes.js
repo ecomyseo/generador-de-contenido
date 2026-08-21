@@ -1053,7 +1053,7 @@ router.delete('/episode/:n', wrap(async (req) => {
 
 router.post('/episode/:n/shot/:shotId', wrap(async (req) => {
     const { shot } = project.getShot(req.params.n, req.params.shotId);
-    const allowed = ['imagePrompt', 'videoPrompt', 'camera', 'narration', 'titles', 'notes', 'locked', 'suggestedDuration', 'selectedImage', 'selectedVideo', 'selectedImages', 'pausaAntes', 'pausaDespues'];
+    const allowed = ['imagePrompt', 'videoPrompt', 'camera', 'narration', 'titles', 'notes', 'locked', 'suggestedDuration', 'selectedImage', 'selectedVideo', 'selectedImages', 'pausaAntes', 'pausaDespues', 'fit'];
     for (const field of allowed) {
         if (req.body[field] !== undefined) {
             shot[field] = req.body[field];
@@ -1387,6 +1387,66 @@ router.get('/codecs', wrap(async (req) => {
         await require('./codecs').detectarAsync(true);
     }
     return require('./codecs').resumenAsync();
+}));
+
+/**
+ * Montar TODOS los episodios, uno detras de otro.
+ *
+ * Va como UN SOLO trabajo en la cola, no como uno por episodio: encolar diez
+ * montajes por separado los lanzaria a la vez o dejaria la cola imposible de
+ * seguir, y ademas no habria forma de cancelar la tanda entera.
+ *
+ * Si un episodio falla, se apunta y se SIGUE con los demas. Que el cuatro este
+ * a medias no es razon para no entregar los otros nueve.
+ */
+router.post('/render-todos', wrap(async (req) => {
+    const cuerpo = req.body || {};
+    const pedida = cuerpo.orientation;
+    if (pedida && !ORIENTACIONES.has(String(pedida))) {
+        throw new Error(`Formato de episodio no valido: "${pedida}".`);
+    }
+    const lang = cuerpo.lang;
+    if (lang && !translate.IDIOMAS.some((l) => l.code === lang)) {
+        throw new Error('Idioma de montaje desconocido: ' + lang);
+    }
+
+    const datos = project.load();
+    const numeros = (datos && datos.episodes ? datos.episodes : []).map((e) => e.n);
+    if (!numeros.length) {
+        throw new Error('No hay episodios que montar.');
+    }
+
+    return jobs.enqueue({
+        kind: 'render',
+        label: `Montaje de ${numeros.length} episodios` + (lang ? ` [${lang}]` : ''),
+        meta: { epN: null, orientation: pedida || null, lang: lang || null, todos: numeros.length },
+        fn: async (ctx) => {
+            const entregas = [];
+            const fallos = [];
+            for (let i = 0; i < numeros.length; i++) {
+                if (ctx.isCancelled()) {
+                    throw new Error('Cancelado por el usuario');
+                }
+                const n = numeros[i];
+                ctx.progress((i / numeros.length) * 100, `Episodio ${n} (${i + 1} de ${numeros.length})`);
+                ctx.log(`--- EPISODIO ${n} ---`);
+                try {
+                    const r = await studio.renderEpisode({ epN: n, ctx, options: cuerpo });
+                    entregas.push({ epN: n, resultado: r });
+                } catch (err) {
+                    /* Uno roto no puede llevarse por delante los otros nueve. */
+                    ctx.log(`!! El episodio ${n} ha fallado: ${err.message}`);
+                    fallos.push({ epN: n, error: err.message });
+                }
+            }
+            ctx.progress(100, `${entregas.length} montados` + (fallos.length ? `, ${fallos.length} con problemas` : ''));
+            if (!entregas.length) {
+                throw new Error('No se ha podido montar ningun episodio:\n'
+                    + fallos.map((f) => `  EP${f.epN}: ${f.error}`).join('\n'));
+            }
+            return { entregas, fallos };
+        },
+    });
 }));
 
 router.post('/episode/:n/render', wrap(async (req) => {

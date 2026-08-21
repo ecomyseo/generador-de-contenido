@@ -525,6 +525,49 @@ La revisión avisa de los planos de **más de 90 segundos sobre una sola imagen 
 
 Se mira cuántas imágenes tiene **asignadas**, exista o no el fichero ahora mismo —que falte uno es otro problema y se reporta aparte—. Un clip de vídeo no se marca: ya se mueve solo.
 
+### Sonoridad: por qué el episodio sale a -14 LUFS
+
+YouTube, Spotify y compañía **normalizan todo lo que subes** a un objetivo fijo. Si tu episodio sale más bajo, la plataforma lo sube — y con él sube el ruido de fondo y la respiración. Si sale más alto, lo baja y pierde pegada. En los dos casos el resultado es peor que si hubiera salido ya en su sitio.
+
+`cadenaSonoridad()` añade `loudnorm=I=-14:TP=-1.5:LRA=11` al final de la mezcla, **después** de mezclar y limitar: lo que hay que dejar en su sitio es el resultado, no cada pieza. El `TP=-1.5` deja aire para el recodificado a AAC, que puede pasarse de 0 y distorsionar aunque el WAV no lo hiciera.
+
+Se apaga con `render.loudnorm: false` y el objetivo se cambia con `render.loudnormI`.
+
+### Ken Burns con entrada y salida suaves
+
+El movimiento era lineal: `1 + k·(on/N)`. Arrancaba de golpe, iba a velocidad constante y paraba en seco. Una cámara de verdad acelera al empezar y frena al acabar.
+
+Ahora el avance pasa por la curva del coseno: `(1-cos(PI*on/N))/2`. Vale 0 en el primer fotograma y 1 en el último, **igual que la lineal**, así que el encuadre inicial y el final no cambian: solo cambia cómo se llega de uno a otro.
+
+> Ninguna expresión puede llevar **comas**: el filtergraph las usa de separador y habría que escaparlas por todas partes. Hay una prueba que lo vigila.
+
+### El silencio inicial de las locuciones
+
+Los proveedores de voz a veces devuelven medio segundo de nada antes de la primera palabra. Como aquí **la duración del plano sale de la duración del audio**, ese silencio se suma al que ya pone el programa: el plano arranca mudo más rato del previsto y, plano tras plano, el episodio se va haciendo más lento sin que se sepa por qué.
+
+`recortarSilencioInicial()` lo quita **al generar la voz, antes de medir su duración**. Es el único sitio que cuadra: recortarlo en el montaje dejaría la duración ya guardada sin valor y el silencio simplemente se movería al final.
+
+Solo se toca un silencio que **empiece en el cero**: uno a mitad de frase es una pausa del locutor y hay que respetarla. Nunca más de dos segundos, y si el resultado no tiene sentido se deja el original — no recortar es siempre seguro, recortar de más se come el principio de la frase.
+
+### El modo borrador, y por qué no bastaba con bajar la resolución de salida
+
+`render.borrador` monta a **un tercio de lado** conservando la proporción — si se cambiara, el borrador enseñaría un encuadre distinto del que va a salir y no serviría de nada.
+
+El primer intento bajó solo la resolución de salida y **apenas ganó tiempo**: 14,4 s contra 13,6 s. El motivo es que el Ken Burns trabajaba a 1920x1080 **sea cual sea el lienzo**, así que el `zoompan` seguía moviendo los mismos píxeles. Bajando también esa resolución de trabajo: **8,3 s contra 3,9 s**.
+
+### Por qué el Ken Burns NO se baja de resolución en el montaje bueno
+
+Se midió con `scripts/bench-kb.js`, salida 1080x1920:
+
+| Resolución de trabajo | Tiempo | VMAF |
+|---|---|---|
+| 1920x1080 (lo que hace) | 13,1 s | referencia |
+| 1440x810 | 13,8 s | 86,2 |
+| 1080x608 (al ancho de salida) | **9,1 s** | 87,4 |
+| 720x405 | 9,5 s | 74,7 |
+
+Bajarla al ancho de salida da un **31 % de velocidad y cuesta unos 8 puntos de VMAF**. Hacerlo grande y reducir después actúa de **supermuestreo** y sale más nítido, así que en el montaje bueno no compensa. En el borrador sí: ahí lo que se mira es el ritmo, no la nitidez.
+
 ### Pruebas del motor de montaje
 
 `node test-montaje.js` (27 comprobaciones, no gasta API: el material lo fabrica ffmpeg). Vigila, por orden de importancia, que **la duración del segmento sale exacta** —todo el programa se apoya en que el plano dura lo que dura la locución—, que ninguna combinación se cuelga, y que los tres encajes y los dos tipos de fuente producen un MP4 válido. Con `--bench` mide además el encaje `blur`.

@@ -286,6 +286,16 @@ Se apaga en **Ajustes → Estilo → Movimiento de labios** si prefieres el comp
 
 ---
 
+## El sonido sale al nivel de YouTube
+
+Sin tocar nada. Las plataformas **normalizan todo** lo que subes a unos -14 LUFS: si tu episodio va mas bajo, te lo suben y con el sube el ruido de fondo; si va mas alto, te lo bajan y pierde pegada. Ahora sale ya en su sitio, que suena mejor que dejar que lo hagan ellos.
+
+Y el Ken Burns **acelera y frena** en vez de arrancar de golpe y parar en seco, que es como se mueve una camara de verdad.
+
+## Borrador rapido
+
+Monta el episodio **de verdad** pero a resolucion baja y a toda velocidad: en las pruebas, mas del doble de rapido. Dura exactamente lo mismo que el montaje bueno, asi que el ritmo que ves es el que va a salir.
+
 ## Remontar cuesta segundos, no horas
 
 Cambias la imagen de un plano y vuelves a montar: **solo se rehace ese plano**. Un segmento es determinista —sale de unas imágenes, una duración, una cámara y unos ajustes— así que se guarda una huella de esas entradas y, si nada ha cambiado, se reaprovecha.
@@ -406,7 +416,7 @@ Tres dependencias: `express`, `ffmpeg-static`, `ffprobe-static`. Nada más.
 ```bash
 npm run doctor            # entorno, claves y parseo de guiones
 node test-labios.js       # 62 comprobaciones: sincronía labial por proveedor y alta de Grok
-node test-montaje.js      # 94 comprobaciones: duración exacta, encajes, cámara, varias imágenes,
+node test-montaje.js      # 117 comprobaciones: duración exacta, encajes, cámara, varias imágenes,
                           #   codificadores y revisión previa
 node scripts/bench-codec.js tu-video.mp4   # qué codificador conviene en TU máquina
 node test-render.js 1     # monta un episodio con material sintético, sin gastar API

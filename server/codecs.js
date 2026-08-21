@@ -294,6 +294,13 @@ function mejorAutomatico() {
  *                              se prioriza la velocidad sobre el tamano
  */
 function elegir(settings, intermedio) {
+    /* BORRADOR: se monta para VERLO, no para publicarlo. Resolucion baja y el
+       codificador a toda pastilla. Un episodio de media hora que tarda una
+       hora en salir bien, en borrador sale en minutos, y para comprobar si el
+       ritmo se sostiene o si una imagen desentona es mas que suficiente. */
+    if (settings && settings.render && settings.render.borrador) {
+        intermedio = true;
+    }
     const pedido = String(settings?.render?.encoder || 'auto').trim();
     /* Se usa lo que YA este detectado. Si todavia no hay nada —primer arranque
        y alguien le da a montar antes de que termine el precalentado— se tira de

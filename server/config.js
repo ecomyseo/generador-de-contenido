@@ -235,6 +235,24 @@ const DEFAULT_SETTINGS = {
            Un plano concreto puede llevar los suyos con pausaAntes y
            pausaDespues, que mandan sobre esto. */
         ritmo: 'normal',
+        /* Sonoridad. YouTube normaliza todo a unos -14 LUFS: si el episodio
+           sale mas bajo, la plataforma lo sube y con el sube el ruido de
+           fondo. Dejarlo ya en su sitio suena mejor que dejar que lo hagan
+           ellos. false lo desactiva. */
+        loudnorm: true,
+        loudnormI: -14,
+        /* Ken Burns con entrada y salida suaves en vez de a velocidad
+           constante. Una camara de verdad acelera y frena. */
+        kenBurnsSuave: true,
+        /* Los proveedores de voz a veces dejan medio segundo de nada antes de
+           la primera palabra. Como la duracion del plano sale de la del audio,
+           ese silencio se acumula y el episodio se hace mas lento sin que se
+           sepa por que. Se quita al generar la voz, no al montar. */
+        recortarSilencio: true,
+        /* BORRADOR: monta a un tercio de lado y con el codificador a toda
+           pastilla. Para VER el episodio, no para publicarlo. Conserva la
+           proporcion, o el encuadre no seria el que va a salir. */
+        borrador: false,
         preset: 'medium',
         padStart: 0.35,               // silencio antes de la voz de cada plano
         padEnd: 0.65,                 // silencio despues

@@ -226,9 +226,30 @@ function cameraMove(cameraText, index) {
  * Construye el filtro zoompan. Se evitan comas dentro de las expresiones para
  * no tener que escapar el filtergraph.
  */
-function kenBurnsFilter(move, frames, width, height, zoomAmount) {
+/**
+ * Avance del movimiento, de 0 a 1, con entrada y salida SUAVES.
+ *
+ * El movimiento era lineal: arrancaba de golpe, iba a velocidad constante y
+ * paraba en seco. Una camara de verdad no hace eso — acelera al empezar y
+ * frena al acabar—, y la diferencia se nota aunque no se sepa decir por que.
+ *
+ * La curva es la del coseno: (1 - cos(pi*t)) / 2. Vale 0 en t=0 y 1 en t=1,
+ * igual que la lineal, asi que el encuadre inicial y el final NO cambian: solo
+ * cambia como se llega de uno a otro. Se escribe con `on/N` porque zoompan no
+ * conoce el tiempo, solo el numero de fotograma.
+ *
+ * OJO: sin comas dentro, que el filtergraph las usa de separador y habria que
+ * escaparlas por todas partes.
+ */
+function avanceSuave(n) {
+    return `(1-cos(PI*on/${n}))/2`;
+}
+
+function kenBurnsFilter(move, frames, width, height, zoomAmount, suave) {
     const z = Number(zoomAmount) || 1.16;
     const n = Math.max(2, frames - 1);
+    /* `t` es cuanto se ha avanzado: lineal o con la curva. */
+    const t = suave === false ? `on/${n}` : avanceSuave(n);
     // Solo hace falta ampliar lo que se va a recortar con el zoom, no el doble:
     // asi el zoompan trabaja con la mitad de pixeles y el montaje va al doble.
     const factor = Math.min(2, Math.max(1.25, z * 1.12));
@@ -237,29 +258,29 @@ function kenBurnsFilter(move, frames, width, height, zoomAmount) {
     const big = `scale=${bw}:${bh}:force_original_aspect_ratio=increase,crop=${bw}:${bh}`;
     const cx = "'iw/2-(iw/zoom/2)'";
     const cy = "'ih/2-(ih/zoom/2)'";
-    let zExpr = `'1+${(z - 1).toFixed(4)}*on/${n}'`;
+    let zExpr = `'1+${(z - 1).toFixed(4)}*${t}'`;
     let xExpr = cx;
     let yExpr = cy;
 
     switch (move) {
         case 'zoomout':
-            zExpr = `'${z.toFixed(4)}-${(z - 1).toFixed(4)}*on/${n}'`;
+            zExpr = `'${z.toFixed(4)}-${(z - 1).toFixed(4)}*${t}'`;
             break;
         case 'panright':
             zExpr = `'${z.toFixed(4)}'`;
-            xExpr = `'(iw-iw/zoom)*on/${n}'`;
+            xExpr = `'(iw-iw/zoom)*${t}'`;
             break;
         case 'panleft':
             zExpr = `'${z.toFixed(4)}'`;
-            xExpr = `'(iw-iw/zoom)*(1-on/${n})'`;
+            xExpr = `'(iw-iw/zoom)*(1-${t})'`;
             break;
         case 'tiltup':
             zExpr = `'${z.toFixed(4)}'`;
-            yExpr = `'(ih-ih/zoom)*(1-on/${n})'`;
+            yExpr = `'(ih-ih/zoom)*(1-${t})'`;
             break;
         case 'tiltdown':
             zExpr = `'${z.toFixed(4)}'`;
-            yExpr = `'(ih-ih/zoom)*on/${n}'`;
+            yExpr = `'(ih-ih/zoom)*${t}'`;
             break;
         default:
             break;
@@ -412,7 +433,27 @@ function decideFit({ kind, sourceAspect, targetAspect, preferido }) {
  */
 async function renderShotVideo({ shot, duration, index, source, buildDir, settings, formato, intermediate, onLog }) {
     const r = settings.render;
-    const F = formato || FORMATOS.horizontal;
+    let F = formato || FORMATOS.horizontal;
+
+    /* En BORRADOR se monta a un tercio de lado: nueve veces menos pixeles que
+       mover por toda la cadena de filtros. Se conserva la PROPORCION, que es lo
+       que decide como se encaja cada imagen; si se cambiara, el borrador
+       ensenaria un encuadre distinto del que va a salir y no serviria de nada. */
+    if (r.borrador) {
+        const w = Math.round(F.width / 3 / 2) * 2;
+        const h = Math.round(F.height / 3 / 2) * 2;
+        F = Object.assign({}, F, { width: w, height: h });
+    }
+
+    /* A que resolucion trabaja el Ken Burns.
+       Se midio (scripts/bench-kb.js): bajarla de 1920 al ancho de salida da un
+       31% de velocidad pero cuesta unos 8 puntos de VMAF, porque hacerlo
+       grande y reducir despues actua de supermuestreo y sale mas nitido. En el
+       montaje BUENO no compensa. En el BORRADOR si: ahi lo que se mira es el
+       ritmo, no la nitidez, y sin esto el borrador apenas ganaba tiempo porque
+       el zoompan seguia moviendo los mismos pixeles. */
+    const escalaKB = r.borrador ? 1 / 3 : 1;
+
     const W = F.width;
     const H = F.height;
 
@@ -448,7 +489,7 @@ async function renderShotVideo({ shot, duration, index, source, buildDir, settin
 
     if (source && source.type === 'video') {
         const sa = source.aspect || (16 / 9);
-        const fit = decideFit({ kind, sourceAspect: sa, targetAspect, preferido: r.fit });
+        const fit = decideFit({ kind, sourceAspect: sa, targetAspect, preferido: (shot && shot.fit) || r.fit });
         args = ['-stream_loop', '-1', '-i', source.file, '-t', duration.toFixed(3)];
         filtros = `[0:v]fps=${fps},setsar=1[src];` + fitFilter('src', 'fitted', { width: W, height: H, mode: fit });
     } else if (source && source.type === 'imagenes' && (source.files || []).length > 1) {
@@ -485,8 +526,8 @@ async function renderShotVideo({ shot, duration, index, source, buildDir, settin
 
         for (let k = 0; k < N; k++) {
             const sa = aspects[k] || (16 / 9);
-            const fit = decideFit({ kind, sourceAspect: sa, targetAspect, preferido: r.fit });
-            const kbW = Math.round((sa >= 1 ? 1920 : 1080 * sa) / 2) * 2;
+            const fit = decideFit({ kind, sourceAspect: sa, targetAspect, preferido: (shot && shot.fit) || r.fit });
+            const kbW = Math.round((sa >= 1 ? 1920 : 1080 * sa) * escalaKB / 2) * 2;
             const kbH = Math.round(kbW / sa / 2) * 2;
 
             args.push('-loop', '1', '-framerate', String(fps), '-t', d.toFixed(3), '-i', files[k]);
@@ -505,7 +546,7 @@ async function renderShotVideo({ shot, duration, index, source, buildDir, settin
             const kbFrames = Math.max(2, Math.round(d * fps));
             const conMovimiento = r.kenBurns && kind !== 'screenshot';
             const kb = conMovimiento
-                ? kenBurnsFilter(cameraMove(shot && shot.camera, index * 3 + k), kbFrames, kbW, kbH, Number(r.kenBurnsZoom))
+                ? kenBurnsFilter(cameraMove(shot && shot.camera, index * 3 + k), kbFrames, kbW, kbH, Number(r.kenBurnsZoom), r.kenBurnsSuave !== false)
                     .replace('fps=FPS', `fps=${fps}`)
                 : `scale=${kbW}:${kbH}:force_original_aspect_ratio=decrease,fps=${fps}`;
 
@@ -523,11 +564,11 @@ async function renderShotVideo({ shot, duration, index, source, buildDir, settin
         filtros = partes.join(';');
     } else if (source && source.type === 'image') {
         const sa = source.aspect || (16 / 9);
-        const fit = decideFit({ kind, sourceAspect: sa, targetAspect, preferido: r.fit });
+        const fit = decideFit({ kind, sourceAspect: sa, targetAspect, preferido: (shot && shot.fit) || r.fit });
 
         // El Ken Burns se hace SOBRE LA PROPORCION ORIGINAL y despues se encaja
         // en el lienzo. Al reves (recortar primero) se pierde encuadre.
-        const kbW = Math.round((sa >= 1 ? 1920 : 1080 * sa) / 2) * 2;
+        const kbW = Math.round((sa >= 1 ? 1920 : 1080 * sa) * escalaKB / 2) * 2;
         const kbH = Math.round(kbW / sa / 2) * 2;
 
         /* Una CAPTURA de pantalla se monta QUIETA. El Ken Burns, por suave que
@@ -559,7 +600,7 @@ async function renderShotVideo({ shot, duration, index, source, buildDir, settin
                 + 'y cuesta un 50 % mas de tiempo de montaje.');
         }
         const kb = conMovimiento
-            ? kenBurnsFilter(cameraMove(shot.camera, index), frames, kbW, kbH, Number(r.kenBurnsZoom))
+            ? kenBurnsFilter(cameraMove(shot.camera, index), frames, kbW, kbH, Number(r.kenBurnsZoom), r.kenBurnsSuave !== false)
                 .replace('fps=FPS', `fps=${fps}`)
             : `scale=${kbW}:${kbH}:force_original_aspect_ratio=decrease,fps=${fps}`;
 
@@ -655,7 +696,95 @@ async function probeAspect(file) {
  * el plano: es ambiente, no un golpe. Si sonara al mismo nivel que la voz, se
  * comeria la narracion, que es justo lo que no puede pasar.
  */
-async function renderShotAudio({ voiceFile, duration, padStart, index, buildDir, soundFile, soundVolume = 0.18, onLog }) {
+/**
+ * Cuanto silencio hay al principio de un audio, en segundos.
+ *
+ * POR QUE HACE FALTA
+ * Los proveedores de voz a veces devuelven medio segundo de nada antes de la
+ * primera palabra. Como aqui la duracion del plano sale de la duracion del
+ * audio, ese silencio se suma al que ya pone el programa: el plano arranca
+ * mudo mas rato del previsto y, plano tras plano, el episodio se va haciendo
+ * mas lento sin que se sepa por que.
+ *
+ * Se usa `silencedetect`, que es la herramienta de ffmpeg para esto. Si no se
+ * puede medir se devuelve 0: no recortar nada es SIEMPRE seguro, recortar de
+ * mas se come el principio de la frase.
+ */
+async function silencioInicial(file) {
+    if (!file || !fs.existsSync(file)) {
+        return 0;
+    }
+    try {
+        /* Se usa spawn DIRECTO y no el ayudante `ffmpeg()`: ese lleva un
+           vigilante de cuatro minutos pensado para codificaciones largas, y
+           para una sonda de medio segundo se queda esperando a que avance
+           algo que ya ha terminado. Aqui basta con leer el stderr y cortar
+           a los 20 segundos. */
+        const { spawn } = require('child_process');
+        const salida = await new Promise((resolve) => {
+            let texto = '';
+            const p = spawn(FFMPEG, ['-hide_banner', '-i', file,
+                '-af', 'silencedetect=noise=-45dB:d=0.15', '-f', 'null', '-'],
+                { stdio: ['ignore', 'ignore', 'pipe'] });
+            const corte = setTimeout(() => { try { p.kill(); } catch (e) { /* ya murio */ } resolve(texto); }, 20000);
+            p.stderr.on('data', (d) => { texto += String(d); });
+            p.on('error', () => { clearTimeout(corte); resolve(''); });
+            p.on('close', () => { clearTimeout(corte); resolve(texto); });
+        });
+
+        /* Solo interesa un silencio que empiece EN EL CERO: uno a mitad de
+           frase es una pausa del locutor y hay que respetarla. */
+        const inicio = /silence_start:\s*(-?[\d.]+)/.exec(salida);
+        const fin = /silence_end:\s*([\d.]+)/.exec(salida);
+        if (!inicio || !fin) { return 0; }
+        if (Math.abs(Number(inicio[1])) > 0.05) { return 0; }
+        const cuanto = Number(fin[1]);
+        if (!Number.isFinite(cuanto) || cuanto <= 0.05) { return 0; }
+        /* Nunca mas de dos segundos: por encima de eso lo raro es el audio, y
+           recortar a ciegas se comeria contenido. */
+        return Math.min(2, cuanto);
+    } catch (err) {
+        return 0;
+    }
+}
+
+/**
+ * Quita el silencio del principio de una locucion, EN EL SITIO.
+ *
+ * DONDE SE LLAMA Y POR QUE AHI
+ * Justo despues de generar la voz, ANTES de medir su duracion. Es lo unico
+ * que cuadra: la duracion del plano sale de la duracion del audio, asi que si
+ * se recortara en el montaje, la duracion guardada ya no valdria y el plano
+ * quedaria con el silencio movido al final en vez de eliminado.
+ *
+ * Devuelve cuanto ha recortado, o 0 si no habia nada que recortar.
+ */
+async function recortarSilencioInicial(file, onLog) {
+    const cuanto = await silencioInicial(file);
+    if (cuanto < 0.12) {
+        return 0;    // menos de eso no se nota y no compensa recodificar
+    }
+    const temporal = file + '.recortado' + path.extname(file);
+    try {
+        await ffmpeg(['-y', '-ss', cuanto.toFixed(3), '-i', file, '-c', 'copy', temporal], { onLog });
+        /* -c copy corta por el fotograma clave mas cercano y en audio puede
+           quedarse corto. Se comprueba que lo que sale tenga sentido antes de
+           reemplazar el original: mejor no recortar que entregar un audio roto. */
+        const nueva = await probeDuration(temporal);
+        if (!(nueva > 0.2)) {
+            fs.unlinkSync(temporal);
+            return 0;
+        }
+        fs.unlinkSync(file);
+        fs.renameSync(temporal, file);
+        return cuanto;
+    } catch (err) {
+        try { fs.unlinkSync(temporal); } catch (e) { /* ni existia */ }
+        return 0;
+    }
+}
+
+async function renderShotAudio({ voiceFile, duration, padStart, index, buildDir, soundFile, soundVolume = 0.18, onLog, recortarSilencio }) {
     const out = path.join(buildDir, `aud_${String(index + 1).padStart(3, '0')}.wav`);
     const conEfecto = soundFile && fs.existsSync(soundFile);
 
@@ -780,10 +909,52 @@ async function concatAudio(files, outFile, { onLog } = {}) {
 
 /* ------------------------------------------------------------ mezcla audio -- */
 
+/**
+ * Cadena de normalizacion de SONORIDAD.
+ *
+ * POR QUE IMPORTA MAS DE LO QUE PARECE
+ * YouTube, Spotify y compania normalizan TODO lo que subes a un objetivo fijo
+ * —YouTube a unos -14 LUFS—. Si tu episodio sale mas bajo, la plataforma lo
+ * sube, y con el sube tambien el ruido de fondo y la respiracion. Si sale mas
+ * alto, lo baja y pierde pegada. En los dos casos el resultado es peor que si
+ * hubiera salido ya en su sitio.
+ *
+ * Es de las cosas que mas separan un canal que suena profesional de uno que
+ * no, y cuesta un filtro.
+ *
+ *   I    sonoridad integrada objetivo, en LUFS
+ *   TP   pico real maximo (-1.5 dBTP deja aire para el recodificado a AAC,
+ *        que puede pasarse de 0 y distorsionar aunque el WAV no lo hiciera)
+ *   LRA  rango dinamico permitido
+ */
+function cadenaSonoridad(r) {
+    if (r && r.loudnorm === false) {
+        return null;
+    }
+    const I = Number(r && r.loudnormI);
+    const objetivo = Number.isFinite(I) && I < 0 ? I : -14;
+    return `loudnorm=I=${objetivo}:TP=-1.5:LRA=11`;
+}
+
 async function mixAudio({ voiceTrack, musicFile, total, outFile, settings, onLog }) {
     const r = settings.render;
+    const sonoridad = cadenaSonoridad(r);
+
     if (!musicFile || !fs.existsSync(musicFile)) {
-        fs.copyFileSync(voiceTrack, outFile);
+        /* Sin musica no habia nada que mezclar y se copiaba la voz tal cual.
+           Ahora igual, pero pasando por la normalizacion: un episodio sin
+           musica tambien tiene que salir al nivel que espera la plataforma. */
+        if (!sonoridad) {
+            fs.copyFileSync(voiceTrack, outFile);
+            return outFile;
+        }
+        await ffmpeg([
+            '-i', voiceTrack,
+            '-af', `aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,${sonoridad}`,
+            '-t', total.toFixed(3),
+            '-ar', '48000', '-ac', '2', '-c:a', 'pcm_s16le',
+            outFile,
+        ], { onLog });
         return outFile;
     }
     const vol = Number(r.musicVolume) || 0.14;
@@ -798,18 +969,22 @@ async function mixAudio({ voiceTrack, musicFile, total, outFile, settings, onLog
         `afade=t=out:st=${fadeOut.toFixed(2)}:d=3`,
     ].join(',');
 
+    /* La normalizacion va AL FINAL, despues de mezclar y limitar: lo que hay
+       que dejar en su sitio es el resultado, no cada pieza por separado. */
+    const cola = sonoridad ? ',' + sonoridad : '';
+
     let filter;
     if (r.musicDuck) {
         filter =
             `[1:a]${musicChain}[m];` +
             `[0:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,asplit=2[v1][v2];` +
             `[m][v1]sidechaincompress=threshold=0.035:ratio=7:attack=15:release=400[md];` +
-            `[md][v2]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95[a]`;
+            `[md][v2]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95${cola}[a]`;
     } else {
         filter =
             `[1:a]${musicChain}[m];` +
             `[0:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo[v];` +
-            `[v][m]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95[a]`;
+            `[v][m]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95${cola}[a]`;
     }
 
     await ffmpeg([
@@ -1296,6 +1471,11 @@ module.exports = {
     decideFit,
     fuenteRotulo,
     fuenteGruesa,
+    kenBurnsFilter,
+    avanceSuave,
+    silencioInicial,
+    recortarSilencioInicial,
+    cadenaSonoridad,
     probeAspect,
     ffmpeg,
     probeDuration,

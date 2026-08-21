@@ -257,6 +257,16 @@ Turn it off in **Settings → Style → Lip movement** if you prefer the old beh
 
 ---
 
+## Audio comes out at the level YouTube expects
+
+Without touching anything. Platforms **normalise everything** you upload to about -14 LUFS: if your episode is quieter they turn it up, and the background hiss comes up with it; if it is louder they turn it down and it loses punch. It now arrives already in the right place.
+
+And the Ken Burns move **eases in and out** instead of starting abruptly and stopping dead, which is how a real camera moves.
+
+## Quick draft
+
+Assembles the episode **for real** but at low resolution and full speed: more than twice as fast in testing. It lasts exactly as long as the good render, so the pacing you see is the pacing you get.
+
 ## Re-assembling costs seconds, not hours
 
 Change one image in a shot and assemble again: **only that shot is redone**. A segment is deterministic — it comes from some images, a duration, a camera move and some settings — so a fingerprint of those inputs is stored, and if nothing changed it gets reused.
@@ -382,7 +392,7 @@ Three dependencies: `express`, `ffmpeg-static`, `ffprobe-static`. That's it.
 npm run doctor            # environment, keys and script parsing
 npm test                  # both suites below
 node test-labios.js       # 62 checks: lip sync per provider, provider registration
-node test-montaje.js      # 94 checks: exact duration, fit modes, camera, multi-image shots,
+node test-montaje.js      # 117 checks: exact duration, fit modes, camera, multi-image shots,
                           #   encoders and the pre-flight check
 node scripts/bench-codec.js your-video.mp4   # which encoder suits YOUR machine
 node test-render.js 1     # assembles a full episode from synthetic material, no API calls

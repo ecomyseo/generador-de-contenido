@@ -164,6 +164,32 @@ Botón **👁 Ver este plano** en cada plano del Editor. La imagen a pantalla co
 
 Cuando un plano lleva varias, **arrástralas** para cambiar el orden en que aparecen. El número de cada una te dice en qué posición va.
 
+### El sonido sale al nivel que espera YouTube
+
+Sin tocar nada. YouTube normaliza **todo** lo que le subes a unos -14 LUFS: si tu episodio va más bajo, te lo sube y con él sube el ruido de fondo; si va más alto, te lo baja y pierde pegada. Ahora sale ya en su sitio, que suena mejor que dejar que lo hagan ellos.
+
+Se apaga en **Ajustes → Montaje** si prefieres el nivel crudo.
+
+### Borrador rápido
+
+Botón al lado de MONTAR. Monta el episodio **de verdad** pero a resolución baja y a toda velocidad — en las pruebas, **más del doble de rápido**. Para comprobar si el ritmo se sostiene o si una imagen desentona no hace falta 1080p.
+
+Dura **exactamente lo mismo** que el montaje bueno, así que el ritmo que ves es el que va a salir.
+
+### Montar TODOS los episodios
+
+Botón **Montar TODOS**. Los hace uno detrás de otro en una sola tanda. Si alguno falla, se apunta y **se sigue con los demás**: que el cuarto esté a medias no es razón para no entregar los otros nueve.
+
+### Encaje de un plano concreto
+
+En cada plano del Editor hay un desplegable de encaje. Normalmente el de Ajustes vale, pero de vez en cuando hay una foto que pide otra cosa, y antes había que cambiarlo para todo el episodio.
+
+### Detalles que se notan sin saber por qué
+
+- **El Ken Burns ahora acelera y frena.** Antes arrancaba de golpe y paraba en seco.
+- **Se quita el silencio que dejan las voces al principio.** Media décima aquí y allá, y el episodio entero se iba haciendo más lento.
+- **Avisa si una locución existe pero no suena.** Ese plano iría mudo sin que nada fallase.
+
 ### Que los personajes muevan la boca cuando toca
 
 En **Ajustes → Estilo → Movimiento de labios**. Existe porque los modelos de vídeo, en cuanto ven una cara, la ponen a hablar —aunque quien hable sea el narrador, que no está en pantalla—. El resultado era gente moviendo los labios sin decir nada, descuadrada con una voz que no era suya.
