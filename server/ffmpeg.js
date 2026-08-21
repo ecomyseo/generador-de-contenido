@@ -320,9 +320,18 @@ function fondoBorroso(entrada, salida, W, H, extra) {
  * borroso. Solo se usa con material fijo, y es la diferencia entre calcular el
  * desenfoque una vez o mil ochocientas: ver el comentario de renderShotVideo.
  */
-function fitFilter(entrada, salida, { width, height, mode, fondoDe, fps }) {
+function fitFilter(entrada, salida, { width, height, mode, fondoDe, fps, sufijo }) {
     const W = width;
     const H = height;
+    /* Las etiquetas intermedias llevan sufijo porque un plano puede encadenar
+       VARIAS imagenes, y cada una arma su propia cadena dentro del mismo
+       filtergraph: sin esto, la segunda redefinia [bg] y [fg] de la primera y
+       ffmpeg se plantaba con "filter label already used". */
+    const s = sufijo === undefined || sufijo === null ? '' : String(sufijo);
+    const BG = 'bg' + s;
+    const FG = 'fg' + s;
+    const BGSRC = 'bgsrc' + s;
+    const FGSRC = 'fgsrc' + s;
     if (mode === 'cover') {
         return `[${entrada}]scale=${W}:${H}:force_original_aspect_ratio=increase,crop=${W}:${H}[${salida}]`;
     }
@@ -339,18 +348,18 @@ function fitFilter(entrada, salida, { width, height, mode, fondoDe, fps }) {
        overlay y el `-t` de la salida; quitar cualquiera de los dos cuelga
        ffmpeg para siempre. */
     if (fondoDe) {
-        return fondoBorroso(fondoDe, 'bg', W, H,
+        return fondoBorroso(fondoDe, BG, W, H,
             `,loop=loop=-1:size=1:start=0,fps=${fps || 30},setsar=1`) + ';'
-            + `[${entrada}]scale=${W}:${H}:force_original_aspect_ratio=decrease[fg];`
-            + `[bg][fg]overlay=(W-w)/2:(H-h)/2:shortest=1[${salida}]`;
+            + `[${entrada}]scale=${W}:${H}:force_original_aspect_ratio=decrease[${FG}];`
+            + `[${BG}][${FG}]overlay=(W-w)/2:(H-h)/2:shortest=1[${salida}]`;
     }
 
     /* blur sobre material que SI cambia (un clip de video): el fondo hay que
        rehacerlo cada fotograma, pero al menos se hace en pequeno. */
-    return `[${entrada}]split=2[bgsrc][fgsrc];`
-        + fondoBorroso('bgsrc', 'bg', W, H) + ';'
-        + `[fgsrc]scale=${W}:${H}:force_original_aspect_ratio=decrease[fg];`
-        + `[bg][fg]overlay=(W-w)/2:(H-h)/2[${salida}]`;
+    return `[${entrada}]split=2[${BGSRC}][${FGSRC}];`
+        + fondoBorroso(BGSRC, BG, W, H) + ';'
+        + `[${FGSRC}]scale=${W}:${H}:force_original_aspect_ratio=decrease[${FG}];`
+        + `[${BG}][${FG}]overlay=(W-w)/2:(H-h)/2[${salida}]`;
 }
 
 /**
@@ -416,8 +425,16 @@ async function renderShotVideo({ shot, duration, index, source, buildDir, settin
        de 31,5 s a 29,7 s (un 6 %) pero el fichero temporal pasa de 3,9 MB a
        21,6 MB. En un episodio de media hora eso son 650 MB de temporales para
        ahorrar un minuto. No compensa: se queda en `veryfast`. */
-    const preset = intermediate ? 'veryfast' : (r.preset || 'medium');
-    const crf = intermediate ? Math.max(12, Number(r.crf || 19) - 5) : Number(r.crf || 19);
+    /* El codificador ya NO va escrito a mano. codecs.js prueba cuales
+       funcionan de verdad en esta maquina y devuelve el que toca con sus
+       argumentos: la escala de calidad no es la misma en libx264, en Quick
+       Sync, en NVENC o en Media Foundation, y ahi se traduce.
+
+       Medido en un portatil Intel m3 (2 nucleos a 1,1 GHz) sobre 6 s de
+       documental a 1080p: libx264 -preset medium tarda 20,6 s con VMAF 96,3;
+       h264_qsv tarda 2,2 s con VMAF 94,8. Nueve veces mas rapido por punto y
+       medio de VMAF, que esta muy por encima del umbral en el que se nota. */
+    const codec = require('./codecs').elegir(settings, intermediate);
     const out = path.join(buildDir, `seg_${String(index + 1).padStart(3, '0')}.mp4`);
     const fade = r.transition === 'fade' ? Number(r.transitionDuration) || 0.45 : 0;
     const fps = Number(r.fps) || 30;
@@ -434,6 +451,76 @@ async function renderShotVideo({ shot, duration, index, source, buildDir, settin
         const fit = decideFit({ kind, sourceAspect: sa, targetAspect, preferido: r.fit });
         args = ['-stream_loop', '-1', '-i', source.file, '-t', duration.toFixed(3)];
         filtros = `[0:v]fps=${fps},setsar=1[src];` + fitFilter('src', 'fitted', { width: W, height: H, mode: fit });
+    } else if (source && source.type === 'imagenes' && (source.files || []).length > 1) {
+        /* VARIAS IMAGENES EN UN MISMO PLANO, encadenadas con fundido.
+           Un bloque de narracion largo sobre una sola foto se hace pesado; con
+           tres o cuatro imagenes que se funden entre si, el mismo audio se
+           sostiene solo.
+
+           LA CUENTA. Con N imagenes, N-1 fundidos de F segundos y un total de
+           D, cada imagen tiene que durar:
+
+               d = (D + (N-1)*F) / N
+
+           porque cada fundido SOLAPA dos imagenes y se come F segundos del
+           total. Y el fundido k empieza en k*(d-F). Si esta cuenta se hace mal
+           el plano no dura lo que debe y el episodio entero se desincroniza,
+           que es lo unico que este programa no se puede permitir. */
+        const files = source.files;
+        const N = files.length;
+        const aspects = source.aspects || files.map(() => source.aspect || (16 / 9));
+
+        let F = Number(r.imageFade);
+        if (!Number.isFinite(F) || F <= 0) { F = 0.8; }
+        /* El fundido no puede comerse la imagen entera: con planos cortos y
+           muchas imagenes, un fundido largo dejaria cada foto en nada. */
+        F = Math.max(0.15, Math.min(F, (duration / N) * 0.6));
+
+        const d = (duration + (N - 1) * F) / N;
+        const paso = d - F;
+
+        args = [];
+        const partes = [];
+        let entrada = 0;
+
+        for (let k = 0; k < N; k++) {
+            const sa = aspects[k] || (16 / 9);
+            const fit = decideFit({ kind, sourceAspect: sa, targetAspect, preferido: r.fit });
+            const kbW = Math.round((sa >= 1 ? 1920 : 1080 * sa) / 2) * 2;
+            const kbH = Math.round(kbW / sa / 2) * 2;
+
+            args.push('-loop', '1', '-framerate', String(fps), '-t', d.toFixed(3), '-i', files[k]);
+            const iFoto = entrada;
+            entrada += 1;
+
+            let fondoDe = null;
+            if (fit === 'blur') {
+                args.push('-i', files[k]);      // un solo fotograma, para el fondo
+                fondoDe = entrada + ':v';
+                entrada += 1;
+            }
+
+            /* Cada imagen lleva un movimiento distinto: si todas hacen el mismo
+               zoom, el encadenado parece un fallo de reproduccion. */
+            const kbFrames = Math.max(2, Math.round(d * fps));
+            const conMovimiento = r.kenBurns && kind !== 'screenshot';
+            const kb = conMovimiento
+                ? kenBurnsFilter(cameraMove(shot && shot.camera, index * 3 + k), kbFrames, kbW, kbH, Number(r.kenBurnsZoom))
+                    .replace('fps=FPS', `fps=${fps}`)
+                : `scale=${kbW}:${kbH}:force_original_aspect_ratio=decrease,fps=${fps}`;
+
+            partes.push(`[${iFoto}:v]${kb},setsar=1[src${k}];`
+                + fitFilter('src' + k, 'p' + k, { width: W, height: H, mode: fit, fondoDe, fps, sufijo: k }));
+        }
+
+        /* Encadenado: p0 con p1, el resultado con p2, y asi. */
+        let anterior = 'p0';
+        for (let k = 1; k < N; k++) {
+            const destino = k === N - 1 ? 'fitted' : `x${k}`;
+            partes.push(`[${anterior}][p${k}]xfade=transition=fade:duration=${F.toFixed(3)}:offset=${(k * paso).toFixed(3)}[${destino}]`);
+            anterior = destino;
+        }
+        filtros = partes.join(';');
     } else if (source && source.type === 'image') {
         const sa = source.aspect || (16 / 9);
         const fit = decideFit({ kind, sourceAspect: sa, targetAspect, preferido: r.fit });
@@ -534,9 +621,7 @@ async function renderShotVideo({ shot, duration, index, source, buildDir, settin
         '-map', '[vout]',
         '-t', duration.toFixed(3),
         '-r', String(fps),
-        '-c:v', 'libx264',
-        '-preset', preset,
-        '-crf', String(crf),
+        ...codec.args,
         '-pix_fmt', 'yuv420p',
         '-movflags', '+faststart',
         out,
@@ -945,8 +1030,10 @@ async function muxFinal({ videoFile, audioFile, outFile, buildDir, settings, for
 
     base.push('-map', complejo ? '[v]' : '0:v:0', '-map', '1:a:0');
 
-    const recodificar = ['-c:v', 'libx264', '-preset', r.preset || 'medium',
-        '-crf', String(r.crf || 19), '-pix_fmt', 'yuv420p'];
+    /* Este paso recodifica el episodio ENTERO, asi que es donde mas se nota
+       el codificador. Ver el comentario de renderShotVideo. */
+    const codecFinal = require('./codecs').elegir(settings, false);
+    const recodificar = codecFinal.args.concat(['-pix_fmt', 'yuv420p']);
 
     let tail;
     if (complejo) {

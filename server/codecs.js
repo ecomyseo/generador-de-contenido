@@ -1,0 +1,291 @@
+/**
+ * codecs.js — que sabe codificar ESTA maquina, y con cual conviene montar.
+ *
+ * EL PROBLEMA
+ * ffmpeg trae compilados NVENC, Quick Sync y AMF siempre, esten o no. Que
+ * aparezcan en `-encoders` no significa NADA: sin la tarjeta o sin el driver,
+ * la llamada falla al arrancar el codificador, y el fallo llega A MITAD DEL
+ * MONTAJE, cuando ya se han invertido horas.
+ *
+ * Asi que se prueban de verdad: se codifica medio segundo de nada con cada uno
+ * y se mira el CODIGO DE SALIDA. Lo que sobrevive, sirve.
+ *
+ * POR QUE IMPORTA TANTO
+ * Codificar por GPU va entre 5 y 15 veces mas rapido que por CPU. En un
+ * episodio de 200 planos eso es la diferencia entre una tarde y un cafe.
+ *
+ * EL LIMITE DE SESIONES
+ * Y hay una trampa: las tarjetas de consumo limitan cuantas codificaciones
+ * simultaneas admiten (NVIDIA suele permitir entre 3 y 8; Quick Sync es mas
+ * generoso pero tampoco infinito). Si se lanzan ocho planos en paralelo con
+ * NVENC, los que pasen del limite MUEREN. Por eso cada codificador dice
+ * `maxParalelo`, y el montaje no lanza mas de esos a la vez.
+ *
+ * @author    Ecom Experts <ecomyseo@gmail.com>
+ * @copyright 2026 Ecom Experts
+ * @license   AFL-3.0
+ */
+'use strict';
+
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { spawnSync } = require('child_process');
+
+/* El catalogo, en orden de preferencia cuando se elige "automatico".
+ *
+ * `calidad` es el VMAF medido sobre material real de documental (imagen fija
+ * con Ken Burns, que es lo que monta este programa). Medir con otro material
+ * daria otros numeros: hay `scripts/bench-codec.js` para medirlo en tu maquina.
+ *
+ * `maxParalelo`:
+ *   0  -> sin limite propio; manda el numero de nucleos
+ *   n  -> nunca mas de n codificaciones simultaneas
+ */
+const CATALOGO = [
+    {
+        id: 'h264_nvenc',
+        nombre: 'NVIDIA NVENC (H.264)',
+        tipo: 'gpu',
+        args: ['-preset', 'p4', '-tune', 'hq', '-rc', 'vbr', '-cq', '011'],
+        maxParalelo: 3,
+        nota: 'Tarjeta NVIDIA. Lo mas rapido con diferencia.',
+    },
+    {
+        id: 'h264_qsv',
+        nombre: 'Intel Quick Sync (H.264)',
+        tipo: 'gpu',
+        args: ['-preset', 'medium', '-global_quality', '011'],
+        maxParalelo: 4,
+        nota: 'Grafica integrada de Intel. Rapida y no ocupa la CPU.',
+    },
+    {
+        id: 'h264_amf',
+        nombre: 'AMD AMF (H.264)',
+        tipo: 'gpu',
+        args: ['-quality', 'balanced', '-rc', 'cqp', '-qp_i', '011', '-qp_p', '011'],
+        maxParalelo: 4,
+        nota: 'Tarjeta AMD.',
+    },
+    {
+        id: 'h264_mf',
+        nombre: 'Windows Media Foundation (H.264)',
+        tipo: 'gpu',
+        args: ['-rate_control', 'quality', '-quality', '070'],
+        maxParalelo: 2,
+        nota: 'Codificador del propio Windows. Suele tirar de la grafica que haya.',
+    },
+    {
+        id: 'libx264',
+        nombre: 'libx264 (CPU)',
+        tipo: 'cpu',
+        args: ['-preset', 'medium', '-crf', '011'],
+        maxParalelo: 0,
+        nota: 'Por software. Funciona SIEMPRE, en cualquier maquina.',
+    },
+];
+
+/* Codificadores que producen ficheros mas pequenos a igual calidad, pero que
+   YouTube no agradece especialmente y algunos reproductores viejos no abren.
+   No entran en "automatico": hay que elegirlos a mano. */
+const EXTRA = [
+    {
+        id: 'hevc_nvenc', nombre: 'NVIDIA NVENC (HEVC/H.265)', tipo: 'gpu',
+        args: ['-preset', 'p4', '-cq', '011'], maxParalelo: 3,
+        nota: 'Ficheros ~30% mas pequenos. Compatibilidad algo peor.',
+    },
+    {
+        id: 'hevc_qsv', nombre: 'Intel Quick Sync (HEVC/H.265)', tipo: 'gpu',
+        args: ['-preset', 'medium', '-global_quality', '011'], maxParalelo: 4,
+        nota: 'Ficheros ~30% mas pequenos. Compatibilidad algo peor.',
+    },
+    {
+        id: 'libx265', nombre: 'libx265 (CPU, HEVC/H.265)', tipo: 'cpu',
+        args: ['-preset', 'fast', '-crf', '011'], maxParalelo: 0,
+        nota: 'Ficheros pequenos pero MUY lento por CPU.',
+    },
+];
+
+const TODOS = CATALOGO.concat(EXTRA);
+
+/* Cache en disco. Probar los codificadores son unos segundos, y la respuesta
+   solo cambia si se cambia de ordenador o se instala un driver. */
+const VERSION_CACHE = 2;
+let memoria = null;
+
+function ficheroCache() {
+    const { DATA_DIR } = require('./config');
+    return path.join(DATA_DIR, 'codecs.json');
+}
+
+function huellaMaquina() {
+    const cpu = (os.cpus()[0] || {}).model || '';
+    return `${VERSION_CACHE}|${os.platform()}|${os.arch()}|${os.cpus().length}|${cpu}`;
+}
+
+/**
+ * Arranca este codificador de verdad en esta maquina?
+ *
+ * Se mira el CODIGO DE SALIDA, no si escribio algo por stderr: x265 y algun
+ * otro imprimen su version aunque todo vaya bien, y filtrando por texto se
+ * descartaban codificadores perfectamente validos.
+ */
+function pruebaReal(FFMPEG, id, args) {
+    const concretos = args.map((a) => (a === '011' ? '23' : a === '070' ? '70' : a));
+    const r = spawnSync(FFMPEG, [
+        '-y', '-hide_banner', '-loglevel', 'error',
+        '-f', 'lavfi', '-i', 'testsrc2=size=640x360:duration=0.4:rate=25',
+        '-c:v', id, ...concretos, '-pix_fmt', 'yuv420p', '-f', 'null', '-',
+    ], { encoding: 'utf8', timeout: 30000, stdio: ['ignore', 'pipe', 'pipe'] });
+    return r.status === 0;
+}
+
+/**
+ * Lista de codificadores que funcionan aqui.
+ * @param {boolean} forzar  ignora la cache y vuelve a probar
+ */
+function detectar(forzar) {
+    if (memoria && !forzar) {
+        return memoria;
+    }
+    const cache = ficheroCache();
+    const huella = huellaMaquina();
+
+    if (!forzar && fs.existsSync(cache)) {
+        try {
+            const guardado = JSON.parse(fs.readFileSync(cache, 'utf8'));
+            if (guardado.huella === huella && Array.isArray(guardado.lista)) {
+                memoria = guardado.lista;
+                return memoria;
+            }
+        } catch (err) { /* cache ilegible: se rehace */ }
+    }
+
+    const { FFMPEG } = require('./ffmpeg');
+    const lista = TODOS.map((c) => Object.assign({}, c, {
+        disponible: pruebaReal(FFMPEG, c.id, c.args),
+        recomendable: CATALOGO.some((x) => x.id === c.id),
+    }));
+
+    memoria = lista;
+    try {
+        fs.mkdirSync(path.dirname(cache), { recursive: true });
+        fs.writeFileSync(cache, JSON.stringify({ huella, lista, cuando: new Date().toISOString() }, null, 2));
+    } catch (err) { /* sin cache se vuelve a probar la proxima vez: no es grave */ }
+    return lista;
+}
+
+/** El mejor disponible para "automatico": GPU si la hay, CPU si no. */
+function mejorAutomatico() {
+    const lista = detectar();
+    for (const c of CATALOGO) {
+        const encontrado = lista.find((x) => x.id === c.id && x.disponible);
+        if (encontrado) {
+            return encontrado;
+        }
+    }
+    // libx264 siempre esta; si ni eso, algo va muy mal, pero no se rompe.
+    return lista.find((x) => x.id === 'libx264') || Object.assign({ disponible: true }, CATALOGO[CATALOGO.length - 1]);
+}
+
+/**
+ * Codificador que toca usar, ya resuelto y con sus argumentos.
+ *
+ * @param {object} settings
+ * @param {boolean} intermedio  el segmento se va a recodificar despues, asi que
+ *                              se prioriza la velocidad sobre el tamano
+ */
+function elegir(settings, intermedio) {
+    const pedido = String(settings?.render?.encoder || 'auto').trim();
+    const lista = detectar();
+
+    let c;
+    if (pedido && pedido !== 'auto') {
+        c = lista.find((x) => x.id === pedido && x.disponible);
+        if (!c) {
+            /* Lo pedido no esta (se cambio de ordenador, se desinstalo un
+               driver). Se cae al automatico en vez de reventar el montaje. */
+            c = mejorAutomatico();
+            c = Object.assign({}, c, {
+                sustituye: pedido,
+                aviso: `El codificador "${pedido}" no funciona en esta maquina; uso ${c.nombre}.`,
+            });
+        }
+    } else {
+        c = mejorAutomatico();
+    }
+
+    /* La escala de calidad NO es la misma en cada familia: en libx264 el CRF va
+       de 0 a 51 y menos es mejor; en QSV `global_quality` se parece; en NVENC
+       `cq` tambien; en Media Foundation es de 0 a 100 y MAS es mejor. Aqui se
+       traduce el CRF que el usuario tiene puesto a lo que entiende cada uno. */
+    const crf = Math.max(1, Math.min(51, Number(settings?.render?.crf) || 19));
+    const crfIntermedio = Math.max(1, crf - 5);
+    const valor = intermedio ? crfIntermedio : crf;
+
+    const args = c.args.map((a) => {
+        if (a === '011') { return String(valor); }
+        if (a === '070') { return String(Math.max(1, Math.min(100, Math.round(100 - valor * 1.6)))); }
+        return a;
+    });
+
+    /* En el paso intermedio se prioriza acabar cuanto antes: lo que sale de ahi
+       se vuelve a codificar en el mux final, asi que afinar no sirve de nada. */
+    if (intermedio) {
+        const i = args.indexOf('-preset');
+        if (i !== -1) {
+            args[i + 1] = c.tipo === 'gpu' ? 'veryfast' : 'veryfast';
+        }
+    }
+
+    return {
+        id: c.id,
+        nombre: c.nombre,
+        tipo: c.tipo,
+        args: ['-c:v', c.id, ...args],
+        maxParalelo: c.maxParalelo,
+        aviso: c.aviso || '',
+    };
+}
+
+/**
+ * Cuantos planos conviene montar A LA VEZ.
+ *
+ * Con CPU manda el numero de nucleos, dejando uno libre para que el ordenador
+ * siga respondiendo. Con GPU manda el limite de sesiones de la tarjeta, que es
+ * mas bajo y saltarselo hace que los planos de mas fallen.
+ */
+function paralelismo(settings, codec) {
+    const pedido = Number(settings?.render?.paralelo || 0);
+    const nucleos = Math.max(1, os.cpus().length);
+    const porCpu = Math.max(1, Math.min(8, nucleos - 1));
+    const techo = codec.maxParalelo > 0 ? codec.maxParalelo : porCpu;
+
+    if (pedido > 0) {
+        return Math.max(1, Math.min(pedido, 16));
+    }
+    return Math.max(1, Math.min(porCpu, techo));
+}
+
+/** Resumen para la pantalla de Ajustes y para el doctor. */
+function resumen() {
+    const lista = detectar();
+    const mejor = mejorAutomatico();
+    return {
+        nucleos: os.cpus().length,
+        cpu: (os.cpus()[0] || {}).model || 'desconocida',
+        automatico: { id: mejor.id, nombre: mejor.nombre, tipo: mejor.tipo },
+        hayGpu: lista.some((c) => c.disponible && c.tipo === 'gpu'),
+        codecs: lista.map((c) => ({
+            id: c.id,
+            nombre: c.nombre,
+            tipo: c.tipo,
+            disponible: c.disponible,
+            recomendable: c.recomendable,
+            nota: c.nota,
+            maxParalelo: c.maxParalelo,
+        })),
+    };
+}
+
+module.exports = { detectar, elegir, mejorAutomatico, paralelismo, resumen, CATALOGO, EXTRA };

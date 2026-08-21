@@ -1063,10 +1063,21 @@ function shotHtml(shot, t) {
             : `<img src="/assets/${esc(sel)}" loading="lazy"><div class="badge">IMAGEN</div>`)
         : 'sin material';
 
-    const imgStrip = shot.images.map((img) => `
-    <div class="thumb ${img.file === shot.selectedImage ? 'on' : ''}" data-pick-image="${esc(img.file)}" title="${esc(img.provider + ' · ' + img.model)}">
+    /* Un plano puede llevar VARIAS imagenes que se funden entre si. Las
+       elegidas van numeradas para que se vea en que orden van a aparecer. */
+    const elegidas = Array.isArray(shot.selectedImages) && shot.selectedImages.length
+        ? shot.selectedImages
+        : (shot.selectedImage ? [shot.selectedImage] : []);
+
+    const imgStrip = shot.images.map((img) => {
+        const orden = elegidas.indexOf(img.file);
+        return `
+    <div class="thumb ${orden >= 0 ? 'on' : ''}" data-pick-image="${esc(img.file)}"
+         title="${esc(img.provider + ' · ' + img.model)}${orden >= 0 ? ` · ${orden + 1}ª de ${elegidas.length}` : ''} — clic para elegir, Ctrl+clic para anadirla a la secuencia">
       <img src="/assets/${esc(img.file)}" loading="lazy"><span class="x" data-del-image="${esc(img.file)}">x</span>
-    </div>`).join('');
+      ${orden >= 0 && elegidas.length > 1 ? `<span class="orden">${orden + 1}</span>` : ''}
+    </div>`;
+    }).join('');
 
     const vidStrip = shot.videos.map((v) => `
     <div class="thumb ${v.file === shot.selectedVideo ? 'on' : ''}" data-pick-video="${esc(v.file)}" title="${esc(v.provider + ' · ' + v.model)} · ${(v.duration || 0).toFixed(1)}s">
@@ -1312,8 +1323,34 @@ function bindShot(shot) {
         el.onclick = async (e) => {
             if (e.target.dataset.delImage) {
                 await post(`/episode/${ep}/shot/${shot.id}/delete-asset`, { kind: 'image', file: e.target.dataset.delImage });
+                openEpisode(ep);
+                return;
+            }
+            const file = el.dataset.pickImage;
+
+            /* Ctrl+clic (Cmd en Mac) SUMA la imagen a la secuencia del plano en
+               vez de sustituir la eleccion. Clic normal deja solo esa, que es
+               lo que hacia siempre y lo que espera quien no sepa que existe
+               esto. */
+            if (e.ctrlKey || e.metaKey) {
+                const actuales = Array.isArray(shot.selectedImages) && shot.selectedImages.length
+                    ? shot.selectedImages.slice()
+                    : (shot.selectedImage ? [shot.selectedImage] : []);
+                const i = actuales.indexOf(file);
+                if (i >= 0) {
+                    actuales.splice(i, 1);      // ya estaba: se quita
+                } else {
+                    actuales.push(file);        // se anade al final de la secuencia
+                }
+                if (!actuales.length) {
+                    return toast('Un plano tiene que quedarse con al menos una imagen', 'err');
+                }
+                await post(`/episode/${ep}/shot/${shot.id}`, { selectedImages: actuales });
+                toast(actuales.length > 1
+                    ? `${actuales.length} imagenes en este plano, con fundido entre ellas`
+                    : 'Una sola imagen en este plano', 'ok');
             } else {
-                await post(`/episode/${ep}/shot/${shot.id}`, { selectedImage: el.dataset.pickImage });
+                await post(`/episode/${ep}/shot/${shot.id}`, { selectedImages: [file], selectedImage: file });
             }
             openEpisode(ep);
         };
@@ -2776,6 +2813,12 @@ document.getElementById('btnTraducirTodos').onclick = async () => {
     } catch (err) { fail(err); }
 };
 
+document.getElementById('btnPrevio').onclick = () => {
+    try {
+        abrirPrevio();
+    } catch (err) { fail(err); }
+};
+
 document.getElementById('btnRender').onclick = async () => {
     try {
         /* La orientacion es de ESTE montaje. Sirve para sacar el mismo episodio
@@ -2786,11 +2829,22 @@ document.getElementById('btnRender').onclick = async () => {
            le das a montar, esperas el video en ingles. El fichero lleva el
            codigo en el nombre salvo el principal (EP01.en.mp4). */
         const lang = idiomaViendo();
+
+        /* REVISION ANTES DE GASTAR HORAS. Si faltan imagenes elegidas o
+           locuciones, se dice AQUI y no despues de toda una tarde de
+           codificacion para acabar viendo planos en negro. Quien quiera montar
+           a medias, confirma y sigue: es legitimo para ver como va. */
+        const seguir = await confirmarMontaje(state.epN, lang);
+        if (!seguir) {
+            return toast('Montaje cancelado. Arregla lo que falta y vuelve a darle.', 'err');
+        }
+
         await post(`/episode/${state.epN}/render`, {
             burnTitles: document.getElementById('chkBurnTitles').checked,
             burnSubtitles: document.getElementById('chkBurnSubs').checked,
             orientation: orientation || undefined,
             lang,
+            forzar: true,   // ya se ha confirmado arriba; el servidor no vuelve a preguntar
         });
         toast('Montaje encolado en ' + nombreIdioma(lang)
             + (orientation ? ' · ' + orientation : '') + '. Mira la pestana Trabajos.', 'ok');
@@ -2968,6 +3022,41 @@ async function loadSettings() {
         : '<span class="status-dot"></span>Sin claves de API — ve a Ajustes';
 }
 
+/**
+ * Rellena el selector de codificador con los que FUNCIONAN en esta maquina.
+ *
+ * No se listan los que ffmpeg trae compilados: trae NVENC, Quick Sync y AMF
+ * siempre, esten o no la tarjeta y el driver. Elegir uno que no existe hace
+ * que el montaje falle a mitad, cuando ya se han invertido horas.
+ */
+async function pintarCodecs(s) {
+    const sel = document.getElementById('selEncoder');
+    const hint = document.getElementById('hintEncoder');
+    if (!sel) { return; }
+    try {
+        const info = await get('/codecs');
+        state.codecs = info;
+
+        const hay = info.codecs.filter((c) => c.disponible);
+        sel.innerHTML = `<option value="auto"${(s.render.encoder || 'auto') === 'auto' ? ' selected' : ''}>`
+            + `Automatico — ahora mismo: ${esc(info.automatico.nombre)}</option>`
+            + hay.map((c) => `<option value="${esc(c.id)}"${s.render.encoder === c.id ? ' selected' : ''}>`
+                + `${esc(c.nombre)}${c.tipo === 'gpu' ? ' · por hardware' : ' · por CPU'}</option>`).join('');
+
+        const noHay = info.codecs.filter((c) => !c.disponible).map((c) => c.id);
+        hint.innerHTML =
+            `<b>${info.nucleos} nucleos.</b> `
+            + (info.hayGpu
+                ? `Hay aceleracion por hardware: <b>${esc(info.automatico.nombre)}</b>. Codificar por GPU va varias veces mas rapido que por CPU y ademas deja la CPU libre para los filtros.`
+                : 'No he encontrado aceleracion por hardware en esta maquina: se codifica por CPU.')
+            + `<br>Disponibles: ${hay.map((c) => esc(c.id)).join(', ')}.`
+            + (noHay.length ? ` No estan (falta la tarjeta o el driver): ${noHay.map(esc).join(', ')}.` : '')
+            + '<br>Para medir cual conviene con TU material: <span class="mono">node scripts/bench-codec.js tu-video.mp4</span>';
+    } catch (err) {
+        hint.textContent = 'No he podido comprobar los codificadores: ' + err.message;
+    }
+}
+
 function renderSettings() {
     const s = state.settings || {};
     // Si el servidor es de otra version y no manda algun bloque, se rellena con
@@ -3115,6 +3204,11 @@ function renderSettings() {
     document.getElementById('modelBox').innerHTML = Object.entries(modelLabels).map(([k, label]) => `
     <label class="field"><span>${label}</span><input type="text" data-model="${k}" value="${esc(s.models[k] || '')}"></label>`).join('');
 
+    /* Codificadores. Va aparte y sin esperar porque la PRIMERA vez tarda unos
+       segundos: se prueba cada uno de verdad, ya que estar compilado en ffmpeg
+       no significa que la maquina lo tenga. Despues sale de una cache. */
+    pintarCodecs(s);
+
     /* IA en tu ordenador y otros servicios */
     pintarIaLocal();
 
@@ -3176,6 +3270,8 @@ function renderSettings() {
         minShotDuration: 'Duracion minima de plano (s)', transitionDuration: 'Duracion del fundido (s)',
         kenBurnsZoom: 'Zoom de Ken Burns', musicVolume: 'Volumen de la musica (0-1)',
         soundVolume: 'Volumen de los efectos [SONIDO] (0-1)',
+        imageFade: 'Fundido entre imagenes del mismo plano (s)',
+        paralelo: 'Planos a la vez (0 = automatico)',
     };
     document.getElementById('renderBox').innerHTML = Object.entries(renderLabels).map(([k, label]) => `
     <label class="field"><span>${label}</span><input type="number" step="any" data-render="${k}" value="${s.render[k]}"></label>`).join('') + `
@@ -3202,7 +3298,12 @@ function renderSettings() {
     </select></label>
     <label class="field"><span>Preset x264</span><select data-render="preset">
       ${['veryfast', 'fast', 'medium', 'slow'].map((p) => `<option ${s.render.preset === p ? 'selected' : ''}>${p}</option>`).join('')}
-    </select></label>
+      </select><span class="hint">Solo lo usa libx264. Los codificadores por GPU tienen su propia escala y lo ignoran.</span></label>
+    <label class="field"><span>Codificador de video</span>
+      <select data-render="encoder" id="selEncoder">
+        <option value="auto"${(s.render.encoder || 'auto') === 'auto' ? ' selected' : ''}>Automatico — el mas rapido que mantenga la calidad</option>
+      </select>
+      <span class="hint" id="hintEncoder">Comprobando que sabe hacer esta maquina…</span></label>
     <label class="field"><span>Efecto Ken Burns</span><select data-render="kenBurns">
       <option value="true" ${s.render.kenBurns ? 'selected' : ''}>Activado</option>
       <option value="false" ${s.render.kenBurns ? '' : 'selected'}>Desactivado</option>

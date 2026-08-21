@@ -266,6 +266,125 @@ async function segmento(nombre, { file, tipo, aspect, fit, formato, duration, ca
         }
     }
 
+    /* 11. VARIAS IMAGENES EN UN PLANO, encadenadas con fundido.
+           Lo que se vigila es la DURACION: con N imagenes y N-1 fundidos que
+           solapan, la cuenta es d = (D + (N-1)*F) / N. Si se equivoca, el plano
+           no dura lo que debe y el episodio entero se desincroniza. */
+    {
+        const COLORES = ['crimson', 'darkgreen', 'navy', 'goldenrod', 'purple'];
+        const fotos = [];
+        for (let k = 0; k < COLORES.length; k++) {
+            const f = path.join(TMP, 'multi' + k + '.jpg');
+            execFileSync(ff.FFMPEG, ['-y', '-hide_banner', '-loglevel', 'error',
+                '-f', 'lavfi', '-i', 'color=c=' + COLORES[k] + ':size=1920x1080:duration=1:rate=1',
+                '-f', 'lavfi', '-i', 'testsrc2=size=1920x1080:duration=1:rate=1',
+                '-filter_complex', '[0][1]blend=all_mode=overlay:all_opacity=0.35',
+                '-frames:v', '1', f]);
+            fotos.push(f);
+        }
+
+        const casos = [
+            { n: 2, dur: 6, fmt: 'horizontal' },
+            { n: 3, dur: 9, fmt: 'vertical' },
+            { n: 4, dur: 12, fmt: 'horizontal' },
+            /* Cinco imagenes en cuatro segundos: el fundido tiene que
+               encogerse solo o cada foto no llegaria ni a verse. */
+            { n: 5, dur: 4, fmt: 'vertical' },
+        ];
+
+        for (const c of casos) {
+            const buildDir = path.join(TMP, `multi_${c.n}_${c.fmt}_${c.dur}`);
+            fs.mkdirSync(buildDir, { recursive: true });
+            try {
+                const salida = await Promise.race([
+                    ff.renderShotVideo({
+                        shot: { kind: 'photo', camera: 'dolly-in' },
+                        duration: c.dur,
+                        index: 0,
+                        source: {
+                            type: 'imagenes',
+                            files: fotos.slice(0, c.n),
+                            aspects: fotos.slice(0, c.n).map(() => 16 / 9),
+                        },
+                        buildDir,
+                        settings: Object.assign(AJUSTES('auto'), { render: Object.assign(AJUSTES('auto').render, { imageFade: 0.8 }) }),
+                        formato: ff.FORMATOS[c.fmt],
+                        intermediate: true,
+                    }),
+                    new Promise((_, rechaza) => setTimeout(() => rechaza(new Error('COLGADO')), TIMEOUT_MS)),
+                ]);
+                const dur = await ff.probeDuration(salida);
+                comprobar(`${c.n} imagenes en ${c.fmt} -> duracion exacta (${dur.toFixed(3)} s de ${c.dur})`,
+                    Math.abs(dur - c.dur) < 0.12, `desvio ${(dur - c.dur).toFixed(3)} s`);
+            } catch (err) {
+                comprobar(`${c.n} imagenes en ${c.fmt}`, false, err.message);
+            }
+        }
+    }
+
+    /* 12. CODIFICADORES. Lo importante no es cual gane, sino que lo que se
+           declare disponible ARRANQUE de verdad: elegir uno que no existe hace
+           que el montaje muera a mitad, con horas ya invertidas. */
+    {
+        const codecs = require('./server/codecs');
+        const info = codecs.resumen();
+
+        comprobar('detecta al menos un codificador', info.codecs.some((c) => c.disponible),
+            JSON.stringify(info.codecs.map((c) => c.id + ':' + c.disponible)));
+        comprobar('libx264 siempre esta (es el plan B universal)',
+            info.codecs.some((c) => c.id === 'libx264' && c.disponible));
+        comprobar('el automatico es uno de los disponibles',
+            info.codecs.some((c) => c.id === info.automatico.id && c.disponible), info.automatico.id);
+
+        const fin = codecs.elegir({ render: { encoder: 'auto', crf: 19 } }, false);
+        comprobar('elegir() devuelve -c:v y una calidad', fin.args[0] === '-c:v' && fin.args.length >= 3, fin.args.join(' '));
+
+        /* Pedir uno que no existe NO debe reventar: se cae al automatico. */
+        const raro = codecs.elegir({ render: { encoder: 'codec_que_no_existe', crf: 19 } }, false);
+        comprobar('un codificador inexistente cae al automatico sin romper',
+            Boolean(raro.id) && raro.id !== 'codec_que_no_existe' && Boolean(raro.aviso), raro.id + ' · ' + raro.aviso);
+
+        const p = codecs.paralelismo({ render: {} }, fin);
+        comprobar('el paralelismo es al menos 1 y respeta el techo del codificador',
+            p >= 1 && (fin.maxParalelo === 0 || p <= fin.maxParalelo), 'paralelo=' + p + ' techo=' + fin.maxParalelo);
+        comprobar('se puede fijar a mano', codecs.paralelismo({ render: { paralelo: 2 } }, fin) === 2);
+    }
+
+    /* 13. REVISION PREVIA. Es lo que evita descubrir despues de ocho horas
+           que catorce planos salieron en negro. */
+    {
+        const revision = require('./server/revision');
+
+        const listo = revision.revisar({
+            shots: [
+                { key: '1.1', selectedImage: 'x.jpg', voiceFile: 'v.mp3', narration: ['Hola.'] },
+            ],
+        });
+        /* Los ficheros no existen, asi que tiene que quejarse: eso es
+           EXACTAMENTE lo que se quiere. */
+        comprobar('detecta ficheros que el proyecto cree tener y no estan', !listo.ok, JSON.stringify(listo.resumen));
+
+        const vacio = revision.revisar({ shots: [] });
+        comprobar('un episodio sin planos es grave', !vacio.ok && vacio.problemas.some((p) => p.clave === 'sin-planos'));
+
+        const sinNada = revision.revisar({ shots: [{ key: '1.1', narration: ['Hola.'] }] });
+        comprobar('plano sin imagen -> grave', sinNada.problemas.some((p) => p.clave === 'sin-imagen' && p.nivel === 'grave'));
+        comprobar('plano con texto y sin voz -> grave', sinNada.problemas.some((p) => p.clave === 'sin-voz' && p.nivel === 'grave'));
+
+        const generadasSinElegir = revision.revisar({
+            shots: [{ key: '1.1', narration: [], images: [{ file: 'a.jpg' }, { file: 'b.jpg' }] }],
+        });
+        comprobar('imagenes generadas pero ninguna elegida -> grave (el material ya esta pagado)',
+            generadasSinElegir.problemas.some((p) => p.clave === 'sin-elegir' && p.nivel === 'grave'));
+
+        const cabecera = revision.revisar({ shots: [{ key: '1.1', selectedImage: null, narration: [] }] });
+        comprobar('un plano sin narracion es una NOTA, no un fallo',
+            cabecera.problemas.some((p) => p.clave === 'sin-texto' && p.nivel === 'nota'));
+
+        comprobar('paraLog devuelve una linea por problema',
+            revision.paraLog(sinNada).length === sinNada.problemas.length);
+    }
+
     /* --- Banco de pruebas opcional ---------------------------------------- */
     if (process.argv.includes('--bench')) {
         console.log('\n=== MEDICION: encaje blur, antes y despues ===\n');

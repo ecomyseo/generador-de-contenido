@@ -218,6 +218,17 @@ const DEFAULT_SETTINGS = {
         height: 1080,
         fps: 30,
         crf: 19,
+        /* Codificador de video. "auto" elige el mas rapido de los que
+           funcionan en esta maquina manteniendo la calidad: si hay GPU la usa.
+           Ver server/codecs.js y scripts/bench-codec.js. */
+        encoder: 'auto',
+        /* Planos que se montan A LA VEZ. 0 = automatico segun nucleos y, si se
+           codifica por GPU, segun cuantas sesiones admite la tarjeta. */
+        paralelo: 0,
+        /* Segundos de fundido entre las imagenes de un MISMO plano, cuando el
+           plano lleva varias. Se recorta solo si el plano es corto: nunca
+           puede comerse mas del 60% de cada imagen. */
+        imageFade: 0.8,
         preset: 'medium',
         padStart: 0.35,               // silencio antes de la voz de cada plano
         padEnd: 0.65,                 // silencio despues

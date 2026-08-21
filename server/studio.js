@@ -449,6 +449,90 @@ Mira la imagen y responde:
     return shot.captureCheck;
 }
 
+/**
+ * Ejecuta `fn` sobre todos los elementos, como mucho `limite` a la vez.
+ *
+ * POR QUE HACE FALTA
+ * El montaje iba plano a plano, esperando a que terminara cada uno. Con 200
+ * planos y un ffmpeg por plano, la maquina se pasaba el rato con un solo nucleo
+ * ocupado y los demas mirando. Aqui se mantienen `limite` en vuelo.
+ *
+ * El limite NO es "todos los nucleos": lo decide codecs.paralelismo(), porque
+ * las GPU limitan cuantas codificaciones simultaneas aceptan y pasarse de ahi
+ * hace que las de mas fallen a media faena.
+ *
+ * Si uno falla, se deja de repartir trabajo nuevo y se propaga el error: seguir
+ * montando los 190 planos restantes para acabar tirandolo todo es tiempo
+ * regalado.
+ */
+/**
+ * De que material se monta un plano.
+ *
+ * Un plano puede llevar UNA imagen (lo normal), VARIAS que se funden entre si,
+ * o un clip de video. Esta funcion es el UNICO sitio donde se decide, para que
+ * el montaje, la revision previa y el previo no puedan discrepar: si cada uno
+ * lo resolviera por su cuenta, la revision diria que esta listo y el montaje
+ * sacaria otra cosa.
+ *
+ * Un fichero que ya no existe se ignora aqui mismo. Vale mas montar el plano
+ * con las dos imagenes que quedan que reventar por la tercera que se borro.
+ */
+function fuenteDe(shot) {
+    const clip = shot.selectedVideo ? project.abs(shot.selectedVideo) : null;
+    if (clip && fs.existsSync(clip)) {
+        return { type: 'video', file: clip };
+    }
+
+    /* Varias imagenes. `selectedImages` manda; `selectedImage` se conserva
+       porque los proyectos anteriores a esto solo tienen ese campo. */
+    const varias = Array.isArray(shot.selectedImages) ? shot.selectedImages : [];
+    const files = varias
+        .map((rel) => (rel ? project.abs(rel) : null))
+        .filter((f) => f && fs.existsSync(f));
+
+    if (files.length > 1) {
+        return { type: 'imagenes', files };
+    }
+    if (files.length === 1) {
+        return { type: 'image', file: files[0] };
+    }
+
+    const img = shot.selectedImage ? project.abs(shot.selectedImage) : null;
+    if (img && fs.existsSync(img)) {
+        return { type: 'image', file: img };
+    }
+    return null;
+}
+
+async function enParalelo(items, limite, fn, onAvance) {
+    const salida = new Array(items.length);
+    let siguiente = 0;
+    let hechos = 0;
+    let muerto = null;
+
+    const obrero = async () => {
+        for (;;) {
+            if (muerto) { return; }
+            const i = siguiente;
+            siguiente += 1;
+            if (i >= items.length) { return; }
+            try {
+                salida[i] = await fn(items[i], i);
+            } catch (err) {
+                muerto = muerto || err;
+                return;
+            }
+            hechos += 1;
+            if (onAvance) { onAvance(hechos, items.length, items[i], i); }
+        }
+    };
+
+    const cuantos = Math.max(1, Math.min(limite, items.length));
+    await Promise.all(Array.from({ length: cuantos }, obrero));
+    if (muerto) { throw muerto; }
+    return salida;
+}
+
 /* ---------------------------------------------------------------- video -- */
 
 async function generateShotVideo({ epN, shotId, providerId, promptOverride, durationSec, ctx }) {
@@ -770,6 +854,35 @@ async function renderEpisode({ epN, ctx, options = {} }) {
     const cfgIdiomas = i18nMod.del();
     const idiomaMontaje = options.lang || cfgIdiomas.viendo || cfgIdiomas.principal;
     const esPrincipal = idiomaMontaje === cfgIdiomas.principal;
+
+    /* REVISION PREVIA. Montar 200 planos son horas; enterarse al final de que
+       catorce salieron en negro porque nunca se eligio imagen es tirar toda esa
+       tarde. Y el video no "falla": sale entero y simplemente esta mal, asi que
+       hay que verlo completo para darse cuenta.
+
+       Con `options.forzar` se monta igualmente. Hay casos legitimos: ver como
+       va un episodio con la mitad de los planos hechos. */
+    const revision = require('./revision');
+    const rev = revision.revisar(episode, idiomaMontaje);
+    for (const linea of revision.paraLog(rev)) {
+        ctx.log(linea);
+    }
+    if (!rev.ok && !options.forzar) {
+        const err = new Error(
+            'El episodio no esta listo para montar:\n\n'
+            + rev.problemas.filter((p) => p.nivel === 'grave')
+                .map((p) => '  · ' + p.titulo + '. ' + p.detalle + (p.consejo ? '\n    ' + p.consejo : ''))
+                .join('\n')
+            + '\n\nArreglalo, o vuelve a darle a Montar y confirma para hacerlo de todas formas.'
+        );
+        err.revision = rev;
+        err.codigo = 'REVISION';
+        throw err;
+    }
+    if (rev.ok) {
+        ctx.log(`Revision: ${rev.resumen.planos} planos, ${rev.resumen.conImagen} con imagen, ${rev.resumen.conVoz} con voz. Todo listo.`);
+    }
+
     const entregas = [];
 
     for (let f = 0; f < formatos.length; f++) {
@@ -828,39 +941,56 @@ async function renderUnFormato({ epN, episode, settings, formato, ctx, options, 
 
     paso(2, `Montando ${timeline.length} planos (${fmt(total)}) en ${formato.width}x${formato.height}`);
 
-    /* 1. Segmentos de video */
-    const videoSegments = [];
-    for (let i = 0; i < episode.shots.length; i++) {
+    /* 1. Segmentos de video, VARIOS A LA VEZ.
+       Antes iban de uno en uno: con 200 planos, la maquina se pasaba horas con
+       un solo nucleo ocupado. El numero de simultaneos lo decide codecs.js
+       segun los nucleos y, si se codifica por GPU, segun cuantas sesiones
+       admite la tarjeta. */
+    const codec = require('./codecs').elegir(settings, willReencode);
+    const enVuelo = require('./codecs').paralelismo(settings, codec);
+
+    if (codec.aviso) {
+        ctx.log(codec.aviso);
+    }
+    ctx.log(`Codificador: ${codec.nombre}`
+        + (codec.tipo === 'gpu' ? ' (por hardware)' : ' (por CPU)')
+        + ` · ${enVuelo} plano${enVuelo > 1 ? 's' : ''} a la vez`);
+
+    const trabajos = episode.shots.map((shot, i) => ({ shot, item: timeline[i], i }));
+
+    const videoSegments = await enParalelo(trabajos, enVuelo, async (t) => {
         if (ctx.isCancelled()) {
             throw new Error('Cancelado por el usuario');
         }
-        const shot = episode.shots[i];
-        const item = timeline[i];
-        let source = null;
-        const videoFile = shot.selectedVideo ? project.abs(shot.selectedVideo) : null;
-        const imageFile = shot.selectedImage ? project.abs(shot.selectedImage) : null;
-        if (videoFile && fs.existsSync(videoFile)) {
-            source = { type: 'video', file: videoFile };
-        } else if (imageFile && fs.existsSync(imageFile)) {
-            source = { type: 'image', file: imageFile };
-        }
+        const { shot, item, i } = t;
+        const source = fuenteDe(shot);
 
-        if (source) {
+        if (source && source.type === 'imagenes') {
+            /* Cada imagen puede venir con una proporcion distinta, y de eso
+               depende como se encaja cada una en el lienzo. */
+            source.aspects = [];
+            for (const f of source.files) {
+                source.aspects.push(await ff.probeAspect(f));
+            }
+            source.aspect = source.aspects[0];
+        } else if (source) {
             source.aspect = await ff.probeAspect(source.file);
         }
-        /* La duracion del plano va en la etiqueta. En un documental son 8
-           segundos y da igual, pero un podcast conversacional montado en video
-           tiene planos de tres y cuatro minutos: si no se dice, el usuario ve
-           "Plano 7/9" parado un cuarto de hora y cree que se ha colgado. */
-        paso(2 + (i / episode.shots.length) * 55,
-            `Plano ${i + 1}/${episode.shots.length} — ${shot.key} `
-            + `(${source ? source.type : 'negro'}, ${fmt(item.duration)})`);
-        videoSegments.push(await ff.renderShotVideo({
+        return ff.renderShotVideo({
             shot, duration: item.duration, index: i, source, buildDir, settings, formato,
             intermediate: willReencode,
-            onLog: (m) => ctx.log(`Plano ${i + 1}: ${m}`),
-        }));
-    }
+            /* Con varios planos a la vez el log se entrelaza, asi que SOLO se
+               dejan pasar los avisos de verdad. El "va por el 40%" de cada uno
+               convertia la pantalla en ruido ilegible. */
+            onLog: (m) => { if (!/montando\.\.\./.test(m)) { ctx.log(`Plano ${i + 1}: ${m}`); } },
+        });
+    }, (hechos, total, t) => {
+        /* El progreso ya no puede ir "plano 3, plano 4": terminan desordenados.
+           Se cuenta cuantos van, que ademas es lo que de verdad importa. */
+        paso(2 + (hechos / total) * 55,
+            `${hechos}/${total} planos montados`
+            + (t ? ` (ultimo: ${t.shot.key}, ${fmt(t.item.duration)})` : ''));
+    });
 
     /* 2. Segmentos de audio */
     const audioSegments = [];

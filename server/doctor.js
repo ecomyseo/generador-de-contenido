@@ -25,6 +25,24 @@ const parser = require('./parser');
     const tools = await ff.checkTools();
     if (tools.ok) {
         line('OK', 'ffmpeg: ' + tools.version);
+
+        /* Que sabe codificar esta maquina. Es lo que decide si un episodio se
+           monta en diez minutos o en ocho horas, asi que conviene verlo aqui.
+           La primera vez tarda unos segundos: se prueba cada codificador de
+           verdad, porque que ffmpeg lo traiga compilado no significa nada. */
+        try {
+            const codecs = require('./codecs').resumen();
+            line('OK', `CPU: ${codecs.nucleos} nucleos · ${codecs.cpu}`);
+            const hay = codecs.codecs.filter((c) => c.disponible);
+            if (codecs.hayGpu) {
+                line('OK', `Aceleracion por hardware: ${codecs.automatico.nombre}`);
+            } else {
+                line('--', 'Sin aceleracion por hardware: se codifica por CPU (mas lento)');
+            }
+            line('  ', `Codificadores: ${hay.map((c) => c.id).join(', ')}`);
+        } catch (err) {
+            line('--', 'No he podido comprobar los codificadores: ' + err.message);
+        }
     } else {
         problems++;
         line('!!', 'ffmpeg NO funciona: ' + tools.error);

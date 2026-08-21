@@ -98,7 +98,7 @@ Del kit actual salen **10 episodios, 72 planos, 125 bloques de voz y 49 rótulos
 
 ```jsonc
 {
-  "name": "El OCASO ROMANO — Serie documental",
+  "name": "Mi serie — Serie documental",
   "sourceDir": "...",
   "episodes": [{
     "n": 1, "title": "...", "subtitle": "...", "seoTitle": "...",
@@ -414,6 +414,80 @@ env -u ELECTRON_RUN_AS_NODE npx electron scripts/capturar.js docs/img/ui
 > Si lo lanzas desde una terminal de VS Code hay que quitar `ELECTRON_RUN_AS_NODE`, que VS Code exporta a 1: con esa variable puesta Electron arranca como un Node pelado, `require('electron')` devuelve una ruta en vez de la API y el script muere diciendo que `app` es `undefined`.
 
 El **Editor** no se captura: sin un proyecto cargado la aplicación se queda en la vista Crear. Esa hay que hacerla a mano con una serie abierta.
+
+### Por qué un episodio tardaba ocho horas
+
+Un capítulo de 200 planos llegó a tardar **ocho horas**. Se midió dónde se iba el tiempo y salieron tres cosas, ninguna de ellas obvia:
+
+**1 · El codificador estaba escrito a mano.** Todo pasaba por `libx264 -preset medium`, que es excelente y también lo más lento de la lista. ffmpeg trae compilados NVENC, Quick Sync y AMF **siempre**, estén o no la tarjeta y el driver, así que no basta con mirar `-encoders`: hay que **probarlos de verdad**. Eso hace `server/codecs.js`, codificando medio segundo de nada con cada uno y mirando el código de salida.
+
+Medido con `scripts/bench-codec.js` sobre 6 s de documental a 1080p, en un portátil Intel m3-8100Y (2 núcleos a 1,1 GHz):
+
+| Codificador | Tiempo | VMAF | Veredicto |
+|---|---|---|---|
+| `h264_qsv` (GPU Intel) | **2,2 s** | 94,8 | muy bueno |
+| `h264_mf` | 3,8 s | 93,5 | muy bueno |
+| `libx264 -veryfast` | 6,9 s | 93,8 | muy bueno |
+| `libx264 -medium` ← *lo que se usaba* | **20,6 s** | 96,3 | indistinguible |
+| `libx264 -slow` | 24,6 s | 96,3 | indistinguible |
+
+VMAF es la métrica de Netflix y la única que se parece a lo que ve una persona: 95+ es indistinguible, 90+ muy bueno, por debajo de 80 se nota. **Quick Sync es 9,4 veces más rápido perdiendo 1,5 puntos que nadie ve.**
+
+**2 · Los planos se montaban de uno en uno.** Con 200 planos y un `ffmpeg` por plano, la máquina se pasaba horas con un solo núcleo ocupado. Ahora van varios a la vez (`enParalelo` en `studio.js`).
+
+El límite **no** es el número de núcleos: las tarjetas de consumo limitan cuántas codificaciones simultáneas aceptan —NVIDIA suele permitir entre 3 y 8— y pasarse de ahí hace que las de más **mueran a media faena**. Por eso cada codificador declara `maxParalelo` y `codecs.paralelismo()` toma el mínimo entre eso y los núcleos disponibles.
+
+**3 · El desenfoque del fondo.** Ver el apartado del encaje `blur` más arriba: 28,2 s → 14,0 s.
+
+Los tres se multiplican entre sí.
+
+### `server/codecs.js`
+
+| Función | Qué hace |
+|---|---|
+| `detectar(forzar)` | Prueba cada codificador de verdad. Cachea en `data/codecs.json` con una huella de la máquina: solo se repite si cambias de ordenador o instalas un driver |
+| `mejorAutomatico()` | El primero de la lista de preferencia que funcione: GPU si la hay, `libx264` si no |
+| `elegir(settings, intermedio)` | Devuelve `-c:v` y los argumentos de calidad ya traducidos. **La escala no es la misma en cada familia**: en libx264 el CRF va de 0 a 51 y menos es mejor; en Media Foundation va de 0 a 100 y más es mejor. Ahí se convierte |
+| `paralelismo(settings, codec)` | Cuántos planos a la vez |
+| `resumen()` | Lo que ven Ajustes y el doctor |
+
+Si el usuario tiene elegido un codificador que ya no funciona —cambió de ordenador, desinstaló un driver— **se cae al automático con un aviso** en vez de reventar el montaje.
+
+### Varias imágenes en un mismo plano
+
+`shot.selectedImages` es una lista. Con más de una, se encadenan con `xfade`.
+
+La cuenta importa: con **N** imágenes, **N-1** fundidos de **F** segundos y un total de **D**, cada imagen dura
+
+```
+d = (D + (N-1)·F) / N
+```
+
+porque cada fundido **solapa** dos imágenes y se come F segundos del total. El fundido *k* empieza en `k·(d-F)`. Si esta cuenta se hace mal el plano no dura lo que debe y **el episodio entero se desincroniza**, que es lo único que este programa no se puede permitir. Hay pruebas con 2, 3, 4 y 5 imágenes en las dos orientaciones.
+
+El fundido se recorta solo si el plano es corto: nunca puede comerse más del 60 % de cada imagen. Con 5 imágenes en 4 segundos, F baja de 0,8 s a 0,48 s.
+
+`selectedImage` se mantiene apuntando a la primera de la lista. No es redundante: es lo que miran la miniatura del episodio, el «usar como base» y todo lo escrito antes de que un plano pudiera llevar varias.
+
+### `server/revision.js` — mirar antes de gastar horas
+
+Montar son horas. Enterarse al final de que catorce planos salieron en negro porque nunca se eligió imagen es tirar toda esa tarde, y el vídeo **no falla**: sale entero y simplemente está mal, así que hay que verlo completo para darse cuenta.
+
+`revisar(episode, lang)` devuelve problemas en tres niveles:
+
+| Nivel | Significa | Ejemplos |
+|---|---|---|
+| `grave` | El episodio saldría roto. Se pide confirmar | Planos sin imagen, imágenes generadas pero sin elegir, texto sin locutar |
+| `aviso` | Se puede montar, pero probablemente no es lo que se quería | Locuciones que el proyecto cree tener y no encuentra (**se regenerarían y eso cuesta dinero**) |
+| `nota` | Información, nada que arreglar | Planos sin narración: en cabeceras y transiciones es lo correcto |
+
+La interfaz lo consulta en `GET /api/episode/:n/revision` antes de encolar. Con `options.forzar` se monta igualmente: hay casos legítimos de montar a medias para ver cómo va.
+
+### El previo — `public/previo.js`
+
+Ver el episodio **sin codificar nada**: el navegador enseña la imagen a pantalla completa y reproduce el `.mp3` de la locución que ya está en disco. Cada plano dura lo que dura su audio, que es **el mismo criterio que usa el montaje real**, así que el ritmo que se ve ahí es el que va a salir.
+
+No enseña Ken Burns, ni rótulos quemados, ni música, ni el encaje al lienzo final. Sirve para lo que sirve: ver si la imagen acompaña al texto y si el episodio se sigue. Con varias imágenes en un plano, se turnan con un fundido de CSS.
 
 ### Pruebas del motor de montaje
 

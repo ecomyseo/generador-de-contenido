@@ -79,6 +79,58 @@ Ve a la pestaña **Ajustes → Claves de API**, pega cada clave y pulsa *Guardar
 
 > Si usas **Grok**, con una sola clave (`xAI`) tienes texto, imágenes y vídeo: el mismo sitio cubre las tres cosas.
 
+### El previo: ver el episodio sin montarlo
+
+Botón **👁 Previo**, al lado de MONTAR EPISODIO.
+
+Enseña cada plano a pantalla completa con su locución sonando. **No codifica nada**, así que es instantáneo, y como cada plano dura lo que dura su audio —el mismo criterio que usa el montaje— el ritmo que ves ahí es el que va a salir.
+
+| Tecla | Qué hace |
+|---|---|
+| **Espacio** | Pausa y continúa |
+| **← →** | Plano anterior y siguiente |
+| **Esc** | Cerrar |
+
+No verás el Ken Burns, ni los rótulos quemados, ni la música. Para eso hay que montar. Esto es para lo otro: comprobar si la imagen pega con lo que se dice encima y si el episodio se sigue.
+
+### Varias imágenes en un mismo plano
+
+Un bloque de narración largo sobre una sola foto se hace pesado. Puedes poner **varias imágenes en el mismo plano** y que se fundan entre sí.
+
+En el Editor, sobre las miniaturas de un plano:
+
+- **Clic normal** — deja esa imagen y quita las demás. Es lo de siempre.
+- **Ctrl+clic** (Cmd en Mac) — **añade** esa imagen a la secuencia, o la quita si ya estaba.
+
+Las elegidas salen numeradas con el orden en que van a aparecer. El plano **dura lo mismo**: se reparte entre las imágenes que tenga. Con cuatro imágenes en un plano de 12 segundos, cada una sale unos 3 segundos.
+
+El fundido se ajusta en **Ajustes → Montaje → Fundido entre imágenes del mismo plano**. Si el plano es corto, se acorta solo para que ninguna foto se quede en nada.
+
+### Antes de montar, te avisa de lo que falta
+
+Al darle a **MONTAR EPISODIO**, el programa revisa el episodio y **para** si encuentra algo grave:
+
+- planos sin ninguna imagen — saldrían en **negro**
+- planos con imágenes generadas pero **ninguna elegida** — el material ya está pagado y saldría en negro igual
+- planos con texto escrito y **sin locutar**
+- ficheros que el proyecto recuerda y ya no están
+
+Puedes montar de todas formas confirmando, que para ver cómo va un episodio a medias es lo normal. Pero al menos ya no descubres después de ocho horas que catorce planos salieron negros.
+
+### Que el montaje no tarde ocho horas
+
+**Ajustes → Montaje → Codificador de vídeo.** En **Automático** el programa comprueba qué sabe hacer tu máquina y elige el más rápido que mantenga la calidad.
+
+Si tienes tarjeta gráfica —o gráfica integrada de Intel, que también vale— **codificar por hardware va varias veces más rápido** y además deja la CPU libre para los filtros. En un portátil Intel m3 medimos 9,4 veces más rápido que por software, con una diferencia de calidad que no se ve.
+
+Debajo del selector te dice exactamente qué ha encontrado en tu máquina y qué no. Para medirlo con tu propio material:
+
+```bash
+node scripts/bench-codec.js tu-video.mp4
+```
+
+Y **Planos a la vez** controla cuántos se montan en paralelo. En 0 lo decide el programa según tus núcleos y, si codificas por GPU, según cuántas sesiones admite la tarjeta.
+
 ### Que los personajes muevan la boca cuando toca
 
 En **Ajustes → Estilo → Movimiento de labios**. Existe porque los modelos de vídeo, en cuanto ven una cara, la ponen a hablar —aunque quien hable sea el narrador, que no está en pantalla—. El resultado era gente moviendo los labios sin decir nada, descuadrada con una voz que no era suya.

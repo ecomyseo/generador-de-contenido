@@ -253,6 +253,22 @@ Pestaña **Editor**. Los botones van numerados en el orden correcto:
 - **Música** — lecho instrumental que baja solo cuando habla el narrador (*ducking* por cadena lateral).
 - **Montar** — MP4 1920×1080 + `.srt` + capítulos + `.ass` de rótulos.
 
+### 👁 Previo: verlo antes de montarlo
+
+Montar un episodio de 200 planos son horas. Solo para ver si una imagen pega con lo que se dice encima, no compensa.
+
+El **Previo** enseña cada plano a pantalla completa con su locución sonando, y **no codifica nada**: es instantáneo. Como cada plano dura lo que dura su audio —el mismo criterio que usa el montaje— **el ritmo que ves ahí es el que va a salir**.
+
+Espacio pausa, ← → se mueven, Esc cierra.
+
+### Varias imágenes en un mismo plano
+
+Un bloque de narración largo sobre una sola foto se hace pesado. **Ctrl+clic** en las miniaturas añade imágenes a la secuencia del plano y se funden entre sí. El plano dura lo mismo: se reparte entre las que tenga.
+
+### Antes de montar, avisa
+
+Al darle a montar, revisa el episodio y **para** si hay planos sin imagen, imágenes generadas pero sin elegir, o texto sin locutar. Puedes confirmar y montar igual —para ver cómo va un episodio a medias es lo normal— pero ya no descubres después de ocho horas que catorce planos salieron en negro.
+
 ### Los labios, que es donde se nota el truco
 
 Los modelos de vídeo, en cuanto ven una cara, la ponen a hablar. Siempre. Y en un documental la voz es de un **narrador que no está en pantalla**, así que lo que salía era un romano moviendo la boca sin decir nada, descuadrado con una voz que no es suya. Da el pego medio segundo y luego canta muchísimo.
@@ -269,6 +285,29 @@ Y cuando hablan dos, solo mueve la boca el que tiene el turno: el otro escucha c
 Se apaga en **Ajustes → Estilo → Movimiento de labios** si prefieres el comportamiento de antes.
 
 ---
+
+## Que no tarde ocho horas
+
+Un capítulo de 200 planos llegó a tardar **ocho horas**. Medido dónde se iba el tiempo, salieron tres cosas:
+
+**El codificador estaba escrito a mano** — todo pasaba por `libx264 -preset medium`, que es excelente y también lo más lento. Pero ffmpeg trae compilados NVENC, Quick Sync y AMF **siempre**, estén o no la tarjeta y el driver, así que no basta con mirar la lista: hay que probarlos. Eso hace ahora al arrancar, y elige el mejor que funcione de verdad.
+
+Medido con `scripts/bench-codec.js` sobre 6 s de documental a 1080p, en un portátil Intel m3 de dos núcleos:
+
+| Codificador | Tiempo | VMAF |
+|---|---|---|
+| `h264_qsv` (GPU Intel) | **2,2 s** | 94,8 |
+| `h264_mf` | 3,8 s | 93,5 |
+| `libx264 -veryfast` | 6,9 s | 93,8 |
+| `libx264 -medium` ← *lo de antes* | **20,6 s** | 96,3 |
+
+VMAF es la métrica de Netflix: 95+ es indistinguible, 90+ muy bueno. **La GPU es 9,4 veces más rápida perdiendo punto y medio que nadie ve.**
+
+**Los planos se montaban de uno en uno** — con 200 planos, la máquina se pasaba horas con un solo núcleo ocupado. Ahora van varios a la vez, con el límite puesto por los núcleos y, si se codifica por GPU, por cuántas sesiones admite la tarjeta: pasarse de ahí hace que las de más fallen a media faena.
+
+**El desenfoque del fondo se recalculaba en cada fotograma** — 1.800 veces por plano, sobre una imagen fija, con resultados idénticos. Ahora una sola vez: 28,2 s → 14,0 s.
+
+Los tres se multiplican. En **Ajustes → Montaje** te dice qué ha encontrado en tu máquina.
 
 ## IAs que conecta
 
@@ -327,6 +366,8 @@ server/
   extract.js     PDF/DOCX/EPUB/TXT → texto (lector ZIP propio, sin dependencias)
   web-read.js    una URL → Markdown limpio, con sus imágenes reales
   labios.js      sincronía labial: quién habla en cada plano y quién calla
+  codecs.js      qué sabe codificar esta máquina (los prueba de verdad)
+  revision.js    si el episodio está listo, antes de gastar horas
   parser.js      markdown con marcadores → episodios y planos
   project.js     estado en disco, multi-proyecto, gestión de material
   studio.js      operaciones de producción y orquestación del montaje
@@ -347,7 +388,9 @@ Tres dependencias: `express`, `ffmpeg-static`, `ffprobe-static`. Nada más.
 ```bash
 npm run doctor            # entorno, claves y parseo de guiones
 node test-labios.js       # 62 comprobaciones: sincronía labial por proveedor y alta de Grok
-node test-montaje.js      # 27 comprobaciones del motor de segmentos (duración exacta, encajes, cámara)
+node test-montaje.js      # 51 comprobaciones: duración exacta, encajes, cámara, varias imágenes,
+                          #   codificadores y revisión previa
+node scripts/bench-codec.js tu-video.mp4   # qué codificador conviene en TU máquina
 node test-render.js 1     # monta un episodio con material sintético, sin gastar API
 ```
 
@@ -383,7 +426,7 @@ Si mandas un *pull request*:
 
 ## Quién lo hace
 
-Lo escribe **Ecom Experts** (Gustavo Martos). Si te dedicas al comercio electrónico,
+Lo escribe **Ecom Experts**. Si te dedicas al comercio electrónico,
 el otro sitio donde ando es [gmartos.es](https://gmartos.es): módulos, tutoriales y
 ayuda para **PrestaShop en español**. No tiene que ver con esto, pero por si te sirve.
 

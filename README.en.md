@@ -222,6 +222,22 @@ The **Editor** tab. The buttons are numbered in the right order:
 - **Music** — an instrumental bed that ducks itself under the narrator (sidechain).
 - **Assemble** — MP4 + `.srt` + chapters + an `.ass` for titles.
 
+### 👁 Preview: see it before rendering it
+
+Assembling a 200-shot episode takes hours. Just to check whether an image fits what's being said over it, that's a terrible trade.
+
+**Preview** shows each shot full-screen with its voiceover playing, and **encodes nothing** — it's instant. Since each shot lasts exactly as long as its audio (the same rule the real assembly uses), **the pacing you see is the pacing you'll get**.
+
+Space pauses, ← → move, Esc closes.
+
+### Several images in one shot
+
+A long narration block over a single photo drags. **Ctrl+click** the thumbnails to add images to a shot's sequence and they cross-fade between each other. The shot lasts the same: it's split between however many it has.
+
+### It warns you before assembling
+
+Hit assemble and it checks the episode first, stopping if there are shots with no image, images generated but never picked, or text that was never voiced. You can confirm and assemble anyway — normal when you want to see a half-finished episode — but you no longer find out after eight hours that fourteen shots came out black.
+
 ### Lip sync, which is where the trick shows
 
 Video models, the moment they see a face, make it talk. Always. In a documentary the voice belongs to a **narrator who isn't on screen**, so what you got was a Roman moving his mouth while saying nothing, out of sync with a voice that isn't his. It fools you for half a second and then it screams.
@@ -240,6 +256,29 @@ When two people talk, only whoever has the turn moves their mouth; the other lis
 Turn it off in **Settings → Style → Lip movement** if you prefer the old behaviour.
 
 ---
+
+## Making it not take eight hours
+
+One 200-shot chapter took **eight hours**. Measured where the time went, three things came out:
+
+**The encoder was hardcoded** — everything went through `libx264 -preset medium`, which is excellent and also the slowest. But ffmpeg ships NVENC, Quick Sync and AMF compiled in **always**, whether or not the card and driver exist, so listing them proves nothing: you have to actually try them. It now does that at startup and picks the best one that really works.
+
+Measured with `scripts/bench-codec.js` over 6 s of documentary footage at 1080p, on a dual-core Intel m3 laptop:
+
+| Encoder | Time | VMAF |
+|---|---|---|
+| `h264_qsv` (Intel GPU) | **2.2 s** | 94.8 |
+| `h264_mf` | 3.8 s | 93.5 |
+| `libx264 -veryfast` | 6.9 s | 93.8 |
+| `libx264 -medium` ← *the old default* | **20.6 s** | 96.3 |
+
+VMAF is Netflix's metric: 95+ is indistinguishable, 90+ very good. **The GPU is 9.4× faster for a point and a half nobody sees.**
+
+**Shots were rendered one at a time** — with 200 shots, the machine spent hours with a single core busy. They now run several at once, bounded by core count and, when encoding on GPU, by how many concurrent sessions the card allows: exceed that and the extra ones die mid-job.
+
+**The blurred background was recomputed every frame** — 1,800 times per shot, from a still image, with identical results every time. Now once: 28.2 s → 14.0 s.
+
+The three multiply. **Settings → Assembly** tells you what it found on your machine.
 
 ## AI providers
 
@@ -302,6 +341,8 @@ server/
   extract.js     PDF/DOCX/EPUB/TXT → text (own ZIP reader, no dependencies)
   web-read.js    a URL → clean Markdown, with its real images
   labios.js      lip sync: who talks in each shot and who stays quiet
+  codecs.js      what this machine can encode (probed for real, not listed)
+  revision.js    whether the episode is ready, before spending hours
   parser.js      marked-up markdown → episodes and shots
   project.js     on-disk state, multi-project, asset management
   studio.js      production operations and assembly orchestration
@@ -323,7 +364,9 @@ Three dependencies: `express`, `ffmpeg-static`, `ffprobe-static`. That's it.
 npm run doctor            # environment, keys and script parsing
 npm test                  # both suites below
 node test-labios.js       # 62 checks: lip sync per provider, provider registration
-node test-montaje.js      # 27 checks: exact shot duration, fit modes, camera directions
+node test-montaje.js      # 51 checks: exact duration, fit modes, camera, multi-image shots,
+                          #   encoders and the pre-flight check
+node scripts/bench-codec.js your-video.mp4   # which encoder suits YOUR machine
 node test-render.js 1     # assembles a full episode from synthetic material, no API calls
 ```
 
@@ -356,7 +399,7 @@ Spanish and English are both fine in issues and PRs.
 
 ## Who makes it
 
-Written by **Ecom Experts** (Gustavo Martos). If you happen to work with e-commerce,
+Written by **Ecom Experts**. If you happen to work with e-commerce,
 my other corner of the internet is [gmartos.es](https://gmartos.es): modules, tutorials
 and help for **PrestaShop, in Spanish**. Unrelated to this, but there it is.
 

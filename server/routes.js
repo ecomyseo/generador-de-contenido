@@ -1053,7 +1053,7 @@ router.delete('/episode/:n', wrap(async (req) => {
 
 router.post('/episode/:n/shot/:shotId', wrap(async (req) => {
     const { shot } = project.getShot(req.params.n, req.params.shotId);
-    const allowed = ['imagePrompt', 'videoPrompt', 'camera', 'narration', 'titles', 'notes', 'locked', 'suggestedDuration', 'selectedImage', 'selectedVideo'];
+    const allowed = ['imagePrompt', 'videoPrompt', 'camera', 'narration', 'titles', 'notes', 'locked', 'suggestedDuration', 'selectedImage', 'selectedVideo', 'selectedImages'];
     for (const field of allowed) {
         if (req.body[field] !== undefined) {
             shot[field] = req.body[field];
@@ -1062,6 +1062,23 @@ router.post('/episode/:n/shot/:shotId', wrap(async (req) => {
     if (req.body.selectedVideo === null) {
         shot.selectedVideo = null;
     }
+
+    /* Varias imagenes en un mismo plano. Se saneala lista aqui y no en el
+       cliente: llega de fuera y podria traer cualquier cosa.
+
+       `selectedImage` se mantiene apuntando a la PRIMERA. No es redundante:
+       es lo que miran la miniatura del episodio, el "usar como base" y todo lo
+       escrito antes de que un plano pudiera tener varias. */
+    if (req.body.selectedImages !== undefined) {
+        const validas = new Set((shot.images || []).map((i) => i.file));
+        const limpia = (Array.isArray(req.body.selectedImages) ? req.body.selectedImages : [])
+            .filter((f) => typeof f === 'string' && validas.has(f));
+        // Sin duplicados, y como mucho 8: mas imagenes que eso en un plano
+        // significa que cada una sale medio segundo y no se ve nada.
+        shot.selectedImages = Array.from(new Set(limpia)).slice(0, 8);
+        shot.selectedImage = shot.selectedImages[0] || shot.selectedImage || null;
+    }
+
     project.save();
     return shot;
 }));
@@ -1306,6 +1323,34 @@ router.post('/episode/:n/music/clear', wrap(async (req) => {
    cualquier cosa rara, y montar 20 minutos en la orientacion equivocada sin
    decir nada es peor que fallar: aqui se rechaza y se explica. */
 const ORIENTACIONES = new Set(['horizontal', 'vertical', 'cuadrado', 'both', 'todos']);
+
+/**
+ * Esta listo este episodio para montarse?
+ *
+ * La interfaz lo consulta ANTES de encolar el montaje, para poder avisar en el
+ * momento en vez de despues de horas de codificacion.
+ */
+router.get('/episode/:n/revision', wrap(async (req) => {
+    const epN = Number(req.params.n);
+    const episode = project.getEpisode(epN);
+    const cfg = require('./idiomas').del();
+    const lang = req.query.lang || cfg.viendo || cfg.principal;
+    return require('./revision').revisar(episode, lang);
+}));
+
+/**
+ * Que sabe codificar esta maquina.
+ *
+ * La primera llamada tarda unos segundos: prueba cada codificador de verdad,
+ * porque que ffmpeg lo traiga compilado no significa que la maquina lo tenga.
+ * Despues va de una cache en disco.
+ */
+router.get('/codecs', wrap(async (req) => {
+    if (req.query.rehacer === '1') {
+        require('./codecs').detectar(true);
+    }
+    return require('./codecs').resumen();
+}));
 
 router.post('/episode/:n/render', wrap(async (req) => {
     const epN = Number(req.params.n);
