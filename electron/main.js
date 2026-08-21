@@ -86,8 +86,57 @@ if (app.isPackaged) {
     process.env.FFPROBE_PATH = path.join(resBin, 'ffprobe' + exe);
 }
 
-const server = require('../server/app');
-const config = require('../server/config');
+/* CARGA DE LOS MODULOS DEL SERVIDOR.
+   Va dentro de un try porque estos require estaban SUELTOS, fuera de cualquier
+   proteccion, y si alguno fallaba la aplicacion se cerraba al instante sin
+   decir absolutamente nada: doble clic y no pasa nada.
+
+   Paso de verdad: una instalacion con el package.json del asar corrupto —le
+   faltaban los ocho primeros bytes— hacia que Node no pudiera leer el paquete
+   y TODOS los require murieran. Sin ventana, sin mensaje, sin registro. La
+   unica forma de averiguarlo fue abrir el asar a mano.
+
+   Ahora se enseña que ha pasado y se deja una copia en un fichero, que es lo
+   unico que se le puede pedir a alguien que nos lo cuente. */
+let server;
+let config;
+try {
+    server = require('../server/app');
+    config = require('../server/config');
+} catch (err) {
+    const detalle = [
+        'No se han podido cargar los modulos del programa.',
+        '',
+        'Error: ' + (err && err.message ? err.message : String(err)),
+        '',
+        'Esto suele significar que la instalacion esta danada o incompleta.',
+        'Lo mas rapido es volver a descargarla:',
+        'https://github.com/ecomyseo/generador-de-contenido/releases',
+        '',
+        (err && err.stack) ? err.stack : '',
+    ].join('\n');
+
+    /* Una copia en disco, junto al ejecutable o en el temporal: el dialogo se
+       cierra y se olvida, el fichero se puede adjuntar a un issue. */
+    let dondeQuedo = '';
+    try {
+        const os = require('os');
+        dondeQuedo = path.join(os.tmpdir(), 'generador-de-contenido-arranque.log');
+        fs.writeFileSync(dondeQuedo, new Date().toISOString() + '\n' + detalle, 'utf8');
+    } catch (e) { /* si ni eso se puede, queda el dialogo */ }
+
+    /* showErrorBox funciona ANTES de whenReady, que es justo lo que hace falta
+       aqui: el fallo ocurre al cargar, antes de que exista ninguna ventana. */
+    try {
+        dialog.showErrorBox(
+            'Generador de Contenido no puede arrancar',
+            detalle + (dondeQuedo ? '\n\nCopia de este mensaje en:\n' + dondeQuedo : '')
+        );
+    } catch (e) {
+        console.error(detalle);
+    }
+    app.exit(1);
+}
 
 let win = null;
 let serverInfo = null;

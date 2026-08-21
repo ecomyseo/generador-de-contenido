@@ -159,6 +159,16 @@ async function start({ port = Number(process.env.PORT || 4321), host = '127.0.0.
     const app = buildApp(free);
     return new Promise((resolve, reject) => {
         const server = app.listen(free, host, () => {
+            /* Se deja hecha la deteccion de codificadores ANTES de que nadie la
+               pida, y sin esperarla. La primera vez cuesta un segundo largo, y
+               si se hace cuando el usuario abre Ajustes o le da a montar, se
+               nota. Aqui no lo nota nadie.
+
+               Si falla, da igual: se probara cuando haga falta. */
+            try {
+                require('./codecs').precalentar();
+            } catch (err) { /* nunca puede impedir que el servidor arranque */ }
+
             resolve({ server, port: free, host, url: `http://${host}:${free}` });
         });
         server.on('error', reject);

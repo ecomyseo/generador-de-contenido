@@ -81,6 +81,12 @@ jobs:
           # electron-builder se pone a buscar uno y tumba la compilación.
           CSC_IDENTITY_AUTO_DISCOVERY: false
 
+      # Comprueba que lo compilado ARRANCA de verdad. electron-builder da por
+      # bueno un asar con el package.json a medias: el fichero esta, pesa lo
+      # suyo, y la aplicacion se cierra al instante sin decir nada. Paso.
+      - name: Comprobar que el build arranca
+        run: npm run verificar-build
+
       - name: Guardar los artefactos
         uses: actions/upload-artifact@v4
         with:

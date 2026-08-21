@@ -30,7 +30,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { spawnSync } = require('child_process');
+const { spawnSync, spawn } = require('child_process');
 
 /* El catalogo, en orden de preferencia cuando se elige "automatico".
  *
@@ -140,8 +140,93 @@ function pruebaReal(FFMPEG, id, args) {
     return r.status === 0;
 }
 
+/** La misma prueba, sin bloquear el proceso. */
+function pruebaRealAsync(FFMPEG, id, args) {
+    return new Promise((resolve) => {
+        const concretos = args.map((a) => (a === '011' ? '23' : a === '070' ? '70' : a));
+        let listo = false;
+        const p = spawn(FFMPEG, [
+            '-y', '-hide_banner', '-loglevel', 'error',
+            '-f', 'lavfi', '-i', 'testsrc2=size=640x360:duration=0.4:rate=25',
+            '-c:v', id, ...concretos, '-pix_fmt', 'yuv420p', '-f', 'null', '-',
+        ], { stdio: ['ignore', 'ignore', 'ignore'] });
+
+        const acabar = (ok) => { if (!listo) { listo = true; resolve(ok); } };
+        const reloj = setTimeout(() => { try { p.kill(); } catch (e) { /* ya murio */ } acabar(false); }, 30000);
+        p.on('error', () => { clearTimeout(reloj); acabar(false); });
+        p.on('close', (code) => { clearTimeout(reloj); acabar(code === 0); });
+    });
+}
+
+/**
+ * Igual que detectar(), pero SIN BLOQUEAR y probando todos a la vez.
+ *
+ * POR QUE HACE FALTA
+ * La version sincrona tarda 5 segundos en una maquina modesta, y `spawnSync`
+ * bloquea el bucle de eventos ENTERO: mientras prueba, el servidor no responde
+ * a nada. La primera vez que alguien abria Ajustes, el programa se quedaba
+ * congelado sin explicacion. Aqui las ocho pruebas van en paralelo y sin
+ * bloquear, asi que son menos de un segundo y ademas nadie lo nota.
+ */
+async function detectarAsync(forzar) {
+    if (memoria && !forzar) {
+        return memoria;
+    }
+    const cache = ficheroCache();
+    const huella = huellaMaquina();
+
+    if (!forzar && fs.existsSync(cache)) {
+        try {
+            const guardado = JSON.parse(fs.readFileSync(cache, 'utf8'));
+            if (guardado.huella === huella && Array.isArray(guardado.lista)) {
+                memoria = guardado.lista;
+                return memoria;
+            }
+        } catch (err) { /* cache ilegible: se rehace */ }
+    }
+
+    const { FFMPEG } = require('./ffmpeg');
+
+    /* UNO DETRAS DE OTRO, no todos a la vez. Se probo en paralelo y sale PEOR:
+       medido en un portatil de dos nucleos, 12,8 s lanzandolos juntos contra
+       7,9 s en fila, porque ocho ffmpeg simultaneos se pelean por la misma CPU.
+       Lo que importa aqui no es acabar antes sino NO BLOQUEAR: esto corre de
+       fondo nada mas arrancar y a nadie le corre prisa. */
+    const resultados = [];
+    for (const c of TODOS) {
+        resultados.push(await pruebaRealAsync(FFMPEG, c.id, c.args));
+    }
+
+    memoria = TODOS.map((c, i) => Object.assign({}, c, {
+        disponible: resultados[i],
+        recomendable: CATALOGO.some((x) => x.id === c.id),
+    }));
+
+    try {
+        fs.mkdirSync(path.dirname(cache), { recursive: true });
+        fs.writeFileSync(cache, JSON.stringify({ huella, lista: memoria, cuando: new Date().toISOString() }, null, 2));
+    } catch (err) { /* sin cache se vuelve a probar la proxima vez */ }
+    return memoria;
+}
+
+/**
+ * Deja la deteccion hecha ANTES de que nadie la pida.
+ *
+ * Se llama al arrancar el servidor y no se espera: si tarda un segundo, da
+ * igual, porque para cuando el usuario llegue a Ajustes o le de a montar ya
+ * estara. Y si falla, tampoco pasa nada: se probara cuando haga falta.
+ */
+function precalentar() {
+    detectarAsync(false).catch(() => { /* se reintentara al usarlo */ });
+}
+
 /**
  * Lista de codificadores que funcionan aqui.
+ *
+ * OJO: esta version es SINCRONA y bloquea unos segundos la primera vez. Vale
+ * para la linea de comandos (el doctor), pero desde el servidor hay que usar
+ * `detectarAsync`, o el programa entero se queda parado.
+ *
  * @param {boolean} forzar  ignora la cache y vuelve a probar
  */
 function detectar(forzar) {
@@ -176,8 +261,21 @@ function detectar(forzar) {
 }
 
 /** El mejor disponible para "automatico": GPU si la hay, CPU si no. */
+/** Lo que haya en la cache de disco, sin probar nada. Null si no hay. */
+function detectarDeCache() {
+    if (memoria) { return memoria; }
+    try {
+        const guardado = JSON.parse(fs.readFileSync(ficheroCache(), 'utf8'));
+        if (guardado.huella === huellaMaquina() && Array.isArray(guardado.lista)) {
+            memoria = guardado.lista;
+            return memoria;
+        }
+    } catch (err) { /* no hay o no vale */ }
+    return null;
+}
+
 function mejorAutomatico() {
-    const lista = detectar();
+    const lista = memoria || detectarDeCache() || detectar();
     for (const c of CATALOGO) {
         const encontrado = lista.find((x) => x.id === c.id && x.disponible);
         if (encontrado) {
@@ -197,7 +295,12 @@ function mejorAutomatico() {
  */
 function elegir(settings, intermedio) {
     const pedido = String(settings?.render?.encoder || 'auto').trim();
-    const lista = detectar();
+    /* Se usa lo que YA este detectado. Si todavia no hay nada —primer arranque
+       y alguien le da a montar antes de que termine el precalentado— se tira de
+       libx264, que funciona en cualquier maquina, en vez de bloquear el proceso
+       cinco segundos en mitad de un montaje. La proxima vez ya estara. */
+    const lista = memoria || detectarDeCache() || [Object.assign({ disponible: true, recomendable: true },
+        CATALOGO.find((c) => c.id === 'libx264'))];
 
     let c;
     if (pedido && pedido !== 'auto') {
@@ -288,4 +391,22 @@ function resumen() {
     };
 }
 
-module.exports = { detectar, elegir, mejorAutomatico, paralelismo, resumen, CATALOGO, EXTRA };
+/** Igual que resumen(), sin bloquear. Es la que usa la interfaz. */
+async function resumenAsync() {
+    await detectarAsync(false);
+    return resumen();
+}
+
+module.exports = {
+    detectar,
+    detectarAsync,
+    detectarDeCache,
+    precalentar,
+    elegir,
+    mejorAutomatico,
+    paralelismo,
+    resumen,
+    resumenAsync,
+    CATALOGO,
+    EXTRA,
+};

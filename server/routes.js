@@ -1384,9 +1384,9 @@ router.get('/episode/:n/revision', wrap(async (req) => {
  */
 router.get('/codecs', wrap(async (req) => {
     if (req.query.rehacer === '1') {
-        require('./codecs').detectar(true);
+        await require('./codecs').detectarAsync(true);
     }
-    return require('./codecs').resumen();
+    return require('./codecs').resumenAsync();
 }));
 
 router.post('/episode/:n/render', wrap(async (req) => {
