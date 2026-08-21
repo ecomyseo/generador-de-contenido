@@ -775,10 +775,54 @@ async function generateEpisodeMusic({ epN, providerId, promptOverride, durationS
 
 /* ------------------------------------------------------------- duracion -- */
 
+/**
+ * Cuanto se estiran o encogen los silencios que rodean la voz.
+ *
+ * Es lo que mas cambia la SENSACION de un documental, y hasta ahora habia que
+ * tocar padStart y padEnd a mano sabiendo lo que se hacia. Un multiplicador
+ * sobre los dos es mas facil de entender y mas dificil de romper.
+ */
+const RITMOS = {
+    agil: 0.55,       // encadenado, para redes y videos cortos
+    normal: 1,
+    pausado: 1.7,     // deja respirar, para documental narrado
+    solemne: 2.4,     // mucho aire entre frases
+};
+
+function factorRitmo(settings) {
+    const nombre = String(settings?.render?.ritmo || 'normal').toLowerCase();
+    return RITMOS[nombre] === undefined ? 1 : RITMOS[nombre];
+}
+
+/**
+ * Silencios de un plano, ya con el ritmo aplicado.
+ *
+ * Un plano puede llevar los suyos propios (`pausaAntes` y `pausaDespues`): un
+ * silencio antes de la frase que remata un bloque vale mas que cualquier
+ * efecto, y eso no se puede decidir en Ajustes para todo el episodio.
+ */
+function pausasDe(shot, settings) {
+    const r = settings.render;
+    const f = factorRitmo(settings);
+    const antes = shot && Number.isFinite(Number(shot.pausaAntes))
+        ? Number(shot.pausaAntes)
+        : (Number(r.padStart) || 0) * f;
+    const despues = shot && Number.isFinite(Number(shot.pausaDespues))
+        ? Number(shot.pausaDespues)
+        : (Number(r.padEnd) || 0) * f;
+    /* Tope de seguridad: un valor absurdo escrito a mano no puede convertir un
+       plano de 8 segundos en uno de tres minutos. */
+    return {
+        antes: Math.max(0, Math.min(10, antes)),
+        despues: Math.max(0, Math.min(10, despues)),
+    };
+}
+
 function shotDuration(shot, settings) {
     const r = settings.render;
     if (shot.voiceDuration > 0) {
-        return Math.max(Number(r.minShotDuration) || 3.5, shot.voiceDuration + Number(r.padStart) + Number(r.padEnd));
+        const p = pausasDe(shot, settings);
+        return Math.max(Number(r.minShotDuration) || 3.5, shot.voiceDuration + p.antes + p.despues);
     }
     // Sin voz: usa la duracion sugerida del guion (doc 04) o el minimo.
     return Math.max(Number(r.minShotDuration) || 3.5, shot.suggestedDuration || 5);
@@ -819,7 +863,7 @@ function buildTimeline(episode, lang) {
             section: shot.section,
             start: cursor,
             duration,
-            padStart: Number(settings.render.padStart) || 0,
+            padStart: pausasDe(shot, settings).antes,
             voiceDuration: v.voiceDuration || 0,
             voiceFile: v.voiceFile || null,
             narration: v.narration || [],
@@ -917,16 +961,27 @@ async function renderEpisode({ epN, ctx, options = {} }) {
  * Monta el episodio en UN formato concreto.
  */
 async function renderUnFormato({ epN, episode, settings, formato, ctx, options, idiomaMontaje, esPrincipal, base, tramo, unico }) {
+    const arrancoEn = Date.now();
     const buildDir = project.buildDir(epN);
     const outDir = project.outputDir();
     const paso = (p, msg) => ctx.progress((base + (p / 100) * tramo) * 100,
         (unico ? '' : `[${formato.aspect}] `) + msg);
 
-    // Limpieza de la carpeta de trabajo anterior.
-    for (const file of fs.readdirSync(buildDir)) {
-        try {
-            fs.unlinkSync(path.join(buildDir, file));
-        } catch (err) { /* fichero en uso: se sobreescribe luego */ }
+    /* CACHE DE SEGMENTOS. Antes se vaciaba la carpeta de trabajo entera y se
+       volvian a codificar los 200 planos aunque solo hubiera cambiado uno. Y si
+       el montaje se cortaba en el plano 180, se empezaba de cero.
+
+       Ahora se conserva lo que sigue valiendo, y solo eso: los intermedios
+       grandes (video.mp4, las pistas de audio, el MP4 final) se rehacen siempre
+       porque cuestan poco al lado de los segmentos y ocupan cientos de megas.
+
+       Con `options.rehacer` se tira todo y se empieza limpio, para cuando algo
+       huela raro y se quiera descartar la cache como sospechosa. */
+    const cache = require('./cachemontaje');
+    let manifiesto = options.rehacer ? { version: cache.VERSION, video: {}, audio: {} } : cache.leer(buildDir);
+    const limpieza = cache.limpiar(buildDir, options.rehacer ? [] : cache.vigentes(buildDir, manifiesto));
+    if (limpieza.liberado > 50 * 1048576) {
+        ctx.log(`Carpeta de trabajo: ${(limpieza.liberado / 1048576).toFixed(0)} MB liberados.`);
     }
 
     const { timeline, total } = buildTimeline(episode, idiomaMontaje);
@@ -940,6 +995,21 @@ async function renderUnFormato({ epN, episode, settings, formato, ctx, options, 
         || Boolean(options.burnSubtitles ?? settings.render.burnSubtitles);
 
     paso(2, `Montando ${timeline.length} planos (${fmt(total)}) en ${formato.width}x${formato.height}`);
+
+    /* Cuanto se espera que tarde. Sale del historico de ESTA maquina con ESTE
+       codificador; la primera vez es un calculo a ojo y se dice. */
+    try {
+        const codecEst = require('./codecs').elegir(settings, false);
+        const est = require('./estimar').estimar({
+            codec: codecEst,
+            formato,
+            conQuemado: willReencode,
+            segundosVideo: total,
+            paralelo: require('./codecs').paralelismo(settings, codecEst),
+        });
+        ctx.log(`Tiempo estimado: ${est.texto}`
+            + (est.medido ? ` (segun tus ${est.muestras} montajes anteriores)` : ' (calculo a ojo: aun no hay medidas de esta maquina)'));
+    } catch (err) { /* la estimacion nunca puede impedir montar */ }
 
     /* 1. Segmentos de video, VARIOS A LA VEZ.
        Antes iban de uno en uno: con 200 planos, la maquina se pasaba horas con
@@ -958,6 +1028,7 @@ async function renderUnFormato({ epN, episode, settings, formato, ctx, options, 
 
     const trabajos = episode.shots.map((shot, i) => ({ shot, item: timeline[i], i }));
 
+    let reutilizados = 0;
     const videoSegments = await enParalelo(trabajos, enVuelo, async (t) => {
         if (ctx.isCancelled()) {
             throw new Error('Cancelado por el usuario');
@@ -976,7 +1047,18 @@ async function renderUnFormato({ epN, episode, settings, formato, ctx, options, 
         } else if (source) {
             source.aspect = await ff.probeAspect(source.file);
         }
-        return ff.renderShotVideo({
+
+        /* Ya esta hecho y nada de lo que le afecta ha cambiado? */
+        const huella = cache.huellaVideo({
+            shot, duration: item.duration, source, settings, formato, codec, intermediate: willReencode,
+        });
+        const guardado = cache.sirve(buildDir, manifiesto, 'video', i, huella);
+        if (guardado) {
+            reutilizados += 1;
+            return guardado;
+        }
+
+        const hecho = await ff.renderShotVideo({
             shot, duration: item.duration, index: i, source, buildDir, settings, formato,
             intermediate: willReencode,
             /* Con varios planos a la vez el log se entrelaza, asi que SOLO se
@@ -984,13 +1066,29 @@ async function renderUnFormato({ epN, episode, settings, formato, ctx, options, 
                convertia la pantalla en ruido ilegible. */
             onLog: (m) => { if (!/montando\.\.\./.test(m)) { ctx.log(`Plano ${i + 1}: ${m}`); } },
         });
+        cache.anotar(manifiesto, 'video', i, huella, hecho);
+        return hecho;
     }, (hechos, total, t) => {
         /* El progreso ya no puede ir "plano 3, plano 4": terminan desordenados.
            Se cuenta cuantos van, que ademas es lo que de verdad importa. */
         paso(2 + (hechos / total) * 55,
             `${hechos}/${total} planos montados`
+            + (reutilizados ? ` · ${reutilizados} reaprovechados` : '')
             + (t ? ` (ultimo: ${t.shot.key}, ${fmt(t.item.duration)})` : ''));
+
+        /* El manifiesto se guarda SOBRE LA MARCHA, no al final. Es lo que
+           permite reanudar: si se corta la luz en el plano 180, la proxima vez
+           los 179 anteriores estan anotados y se reutilizan. Guardar solo al
+           terminar no habria servido de nada, que es justo el caso que duele. */
+        if (hechos % 10 === 0 || hechos === total) {
+            cache.guardar(buildDir, manifiesto);
+        }
     });
+
+    cache.guardar(buildDir, manifiesto);
+    if (reutilizados) {
+        ctx.log(`${reutilizados} de ${trabajos.length} planos estaban ya montados y sin cambios: reaprovechados.`);
+    }
 
     /* 2. Segmentos de audio */
     const audioSegments = [];
@@ -1023,13 +1121,32 @@ async function renderUnFormato({ epN, episode, settings, formato, ctx, options, 
             }
         }
 
-        audioSegments.push(await ff.renderShotAudio({
+        const sonido = shot.soundFile ? project.abs(shot.soundFile) : null;
+        const volumen = Number(settings.render.soundVolume) || 0.18;
+
+        /* Igual que con el video: si nada de lo que le afecta ha cambiado, se
+           reutiliza. Cuesta menos que un segmento de video, pero con 200 planos
+           tambien son minutos. */
+        const huellaA = cache.huellaAudio({
+            voiceFile, duration: item.duration, padStart: item.padStart,
+            soundFile: sonido, soundVolume: volumen,
+        });
+        const guardadoA = cache.sirve(buildDir, manifiesto, 'audio', i, huellaA);
+        if (guardadoA) {
+            audioSegments.push(guardadoA);
+            continue;
+        }
+
+        const hechoA = await ff.renderShotAudio({
             voiceFile, duration: item.duration, padStart: item.padStart, index: i, buildDir,
             // Efecto de sonido del plano, si lo tiene, mezclado bajo la voz.
-            soundFile: shot.soundFile ? project.abs(shot.soundFile) : null,
-            soundVolume: Number(settings.render.soundVolume) || 0.18,
-        }));
+            soundFile: sonido,
+            soundVolume: volumen,
+        });
+        cache.anotar(manifiesto, 'audio', i, huellaA, hechoA);
+        audioSegments.push(hechoA);
     }
+    cache.guardar(buildDir, manifiesto);
 
     /* 3. Concatenar */
     paso(70, 'Uniendo el video...');
@@ -1141,6 +1258,28 @@ async function renderUnFormato({ epN, episode, settings, formato, ctx, options, 
     fs.writeFileSync(path.join(outDir, slug + '_capitulos.txt'), buildChapters(timeline), 'utf8');
 
     episode.renderedDuration = total;
+
+    /* Lo que ha costado DE VERDAD, para que la proxima estimacion acierte.
+       Solo se apunta si NO se ha reaprovechado nada: un montaje que reutilizo
+       190 de 200 planos tardo poquisimo, y meter ese dato en el historico
+       haria que la siguiente estimacion prometiera diez minutos para un
+       episodio que se monta de cero. */
+    if (!reutilizados) {
+        try {
+            require('./estimar').apuntar({
+                codecId: codec.id,
+                formato,
+                conQuemado: willReencode,
+                segundosVideo: total,
+                segundosReales: (Date.now() - arrancoEn) / 1000,
+            });
+        } catch (err) { /* el historico no puede estropear una entrega */ }
+    }
+
+    const tardo = (Date.now() - arrancoEn) / 1000;
+    ctx.log(`Montado en ${require('./estimar').reloj(tardo)}`
+        + (reutilizados ? ` (${reutilizados} planos reaprovechados)` : '') + '.');
+
     return { file: finalOut, duration: total, srt: path.join(outDir, slug + '.srt'), formato: formato.id };
 }
 

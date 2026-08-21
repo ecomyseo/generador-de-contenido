@@ -385,6 +385,189 @@ async function segmento(nombre, { file, tipo, aspect, fit, formato, duration, ca
             revision.paraLog(sinNada).length === sinNada.problemas.length);
     }
 
+    /* 14. CACHE DE SEGMENTOS. Es de lo mas peligroso del programa: una cache
+           mal invalidada entrega un episodio con un plano viejo y NADIE se
+           entera, porque el video sale entero y sin errores. Asi que lo que se
+           comprueba es que la huella CAMBIE ante cualquier cosa que cambie el
+           resultado. */
+    {
+        const cache = require('./server/cachemontaje');
+        const codecA = { args: ['-c:v', 'libx264', '-crf', '19'] };
+        const codecB = { args: ['-c:v', 'h264_qsv', '-global_quality', '19'] };
+
+        const foto = path.join(TMP, 'cache-a.jpg');
+        execFileSync(ff.FFMPEG, ['-y', '-hide_banner', '-loglevel', 'error',
+            '-f', 'lavfi', '-i', 'color=c=navy:size=640x360:duration=1:rate=1', '-frames:v', '1', foto]);
+
+        const base = {
+            shot: { camera: 'dolly-in', kind: 'photo' },
+            duration: 8,
+            source: { type: 'image', file: foto },
+            settings: { render: { fps: 30, fit: 'auto', kenBurns: true, kenBurnsZoom: 1.16, transition: 'fade', transitionDuration: 0.18, imageFade: 0.8 } },
+            formato: ff.FORMATOS.horizontal,
+            codec: codecA,
+            intermediate: true,
+        };
+        const h = (cambios) => cache.huellaVideo(Object.assign({}, base, cambios));
+        const original = h({});
+
+        comprobar('la misma entrada da la misma huella', h({}) === original);
+
+        const distinto = {
+            'otra duracion': { duration: 9 },
+            'otra camara': { shot: { camera: 'pan left', kind: 'photo' } },
+            'otro lienzo': { formato: ff.FORMATOS.vertical },
+            'otro codificador': { codec: codecB },
+            'paso final en vez de intermedio': { intermediate: false },
+            'otro encaje': { settings: { render: Object.assign({}, base.settings.render, { fit: 'cover' }) } },
+            'otro zoom': { settings: { render: Object.assign({}, base.settings.render, { kenBurnsZoom: 1.4 }) } },
+            'otro fundido entre imagenes': { settings: { render: Object.assign({}, base.settings.render, { imageFade: 1.5 }) } },
+            'sin Ken Burns': { settings: { render: Object.assign({}, base.settings.render, { kenBurns: false }) } },
+            'otros fps': { settings: { render: Object.assign({}, base.settings.render, { fps: 25 }) } },
+            'sin material': { source: null },
+        };
+        for (const [que, cambio] of Object.entries(distinto)) {
+            comprobar(`la huella cambia con: ${que}`, h(cambio) !== original, h(cambio) + ' vs ' + original);
+        }
+
+        /* Y con el fichero: si la imagen se regenera, cambia el tamano o la
+           fecha, y la huella tiene que enterarse. */
+        const antes = h({});
+        execFileSync(ff.FFMPEG, ['-y', '-hide_banner', '-loglevel', 'error',
+            '-f', 'lavfi', '-i', 'color=c=crimson:size=1280x720:duration=1:rate=1', '-frames:v', '1', foto]);
+        comprobar('la huella cambia si la imagen de origen cambia', h({}) !== antes);
+
+        /* Varias imagenes: cambiar el ORDEN tiene que cambiar la huella, porque
+           el video sale distinto. */
+        const foto2 = path.join(TMP, 'cache-b.jpg');
+        execFileSync(ff.FFMPEG, ['-y', '-hide_banner', '-loglevel', 'error',
+            '-f', 'lavfi', '-i', 'color=c=darkgreen:size=640x360:duration=1:rate=1', '-frames:v', '1', foto2]);
+        const orden1 = h({ source: { type: 'imagenes', files: [foto, foto2] } });
+        const orden2 = h({ source: { type: 'imagenes', files: [foto2, foto] } });
+        comprobar('la huella cambia si se reordenan las imagenes del plano', orden1 !== orden2);
+
+        /* El manifiesto: guardar, leer, y rechazar lo que ya no vale. */
+        const bd = path.join(TMP, 'cachedir');
+        fs.mkdirSync(bd, { recursive: true });
+        const m = cache.leer(bd);
+        comprobar('un manifiesto que no existe sale vacio', Object.keys(m.video).length === 0);
+
+        const seg = path.join(bd, 'seg_001.mp4');
+        fs.writeFileSync(seg, Buffer.alloc(5000));
+        cache.anotar(m, 'video', 0, original, seg);
+        cache.guardar(bd, m);
+
+        const releido = cache.leer(bd);
+        comprobar('el manifiesto se guarda y se relee', cache.sirve(bd, releido, 'video', 0, original) === seg);
+        comprobar('con otra huella NO se reutiliza', cache.sirve(bd, releido, 'video', 0, 'otra') === null);
+
+        /* Un fichero diminuto es lo que deja un montaje cortado a media
+           codificacion: reutilizarlo tumbaria el concatenado mucho despues. */
+        fs.writeFileSync(seg, Buffer.alloc(10));
+        comprobar('un segmento truncado NO se reutiliza', cache.sirve(bd, cache.leer(bd), 'video', 0, original) === null);
+
+        fs.unlinkSync(seg);
+        comprobar('un segmento borrado NO se reutiliza', cache.sirve(bd, cache.leer(bd), 'video', 0, original) === null);
+
+        /* La limpieza conserva lo vigente y tira lo demas. */
+        const vivo = path.join(bd, 'seg_002.mp4');
+        const muerto = path.join(bd, 'video.mp4');
+        fs.writeFileSync(vivo, Buffer.alloc(5000));
+        fs.writeFileSync(muerto, Buffer.alloc(5000));
+        const res = cache.limpiar(bd, [vivo]);
+        comprobar('limpiar conserva lo vigente', fs.existsSync(vivo));
+        comprobar('limpiar tira los intermedios grandes', !fs.existsSync(muerto) && res.borrados >= 1);
+        comprobar('limpiar NUNCA borra el manifiesto', fs.existsSync(path.join(bd, 'montaje.json')));
+
+        /* Huella de audio. */
+        const ha = cache.huellaAudio({ voiceFile: null, duration: 8, padStart: 0.35, soundFile: null, soundVolume: 0.18 });
+        const hb = cache.huellaAudio({ voiceFile: null, duration: 8, padStart: 0.9, soundFile: null, soundVolume: 0.18 });
+        comprobar('la huella de audio cambia con el silencio inicial', ha !== hb);
+    }
+
+    /* 15. ESTIMACION DE TIEMPO. */
+    {
+        const estimar = require('./server/estimar');
+
+        comprobar('reloj() dice minutos', /minutos/.test(estimar.reloj(600)), estimar.reloj(600));
+        comprobar('reloj() dice horas', /hora/.test(estimar.reloj(7200)), estimar.reloj(7200));
+        comprobar('reloj() con poco tiempo no dice "0 minutos"', !/^0 /.test(estimar.reloj(30)), estimar.reloj(30));
+
+        const gpu = estimar.estimar({
+            codec: { id: 'h264_qsv', tipo: 'gpu' }, formato: ff.FORMATOS.horizontal,
+            conQuemado: false, segundosVideo: 1600, paralelo: 3,
+        });
+        const cpu = estimar.estimar({
+            codec: { id: 'libx264', tipo: 'cpu' }, formato: ff.FORMATOS.horizontal,
+            conQuemado: false, segundosVideo: 1600, paralelo: 3,
+        });
+        comprobar('sin historico, estimar la GPU mas rapida que la CPU', gpu.segundos < cpu.segundos,
+            gpu.texto + ' vs ' + cpu.texto);
+        comprobar('sin historico se marca como no medido', gpu.medido === false);
+
+        const quemado = estimar.estimar({
+            codec: { id: 'libx264', tipo: 'cpu' }, formato: ff.FORMATOS.horizontal,
+            conQuemado: true, segundosVideo: 1600, paralelo: 3,
+        });
+        comprobar('quemar rotulos sube la estimacion', quemado.segundos > cpu.segundos);
+
+        const conCache = estimar.estimar({
+            codec: { id: 'libx264', tipo: 'cpu' }, formato: ff.FORMATOS.horizontal,
+            conQuemado: false, segundosVideo: 1600, paralelo: 3, yaHechos: 1200,
+        });
+        comprobar('lo ya montado descuenta de la estimacion', conCache.segundos < cpu.segundos / 3);
+
+        const nada = estimar.estimar({
+            codec: { id: 'libx264', tipo: 'cpu' }, formato: ff.FORMATOS.horizontal,
+            conQuemado: false, segundosVideo: 1600, paralelo: 3, yaHechos: 99999,
+        });
+        comprobar('si ya esta todo montado, la estimacion es cero', nada.segundos === 0);
+    }
+
+    /* 16. RITMO Y SILENCIOS. */
+    {
+        const src = fs.readFileSync(path.join(__dirname, 'server', 'studio.js'), 'utf8');
+        const partes = [/const RITMOS = \{[\s\S]*?\n\}/, /function factorRitmo[\s\S]*?\n\}/, /function pausasDe[\s\S]*?\n\}/]
+            .map((re) => (re.exec(src) || [''])[0]);
+        comprobar('el ritmo y las pausas siguen en studio.js', partes.every(Boolean));
+
+        const m = new Function(partes.join(';') + '; return { factorRitmo, pausasDe, RITMOS };')();
+        const aj = (ritmo) => ({ render: { padStart: 0.35, padEnd: 0.6, ritmo } });
+
+        const agil = m.pausasDe({}, aj('agil'));
+        const normal = m.pausasDe({}, aj('normal'));
+        const solemne = m.pausasDe({}, aj('solemne'));
+        comprobar('agil deja menos silencio que normal', agil.antes < normal.antes && agil.despues < normal.despues);
+        comprobar('solemne deja mas que normal', solemne.antes > normal.antes && solemne.despues > normal.despues);
+        comprobar('un ritmo desconocido cae en normal',
+            m.pausasDe({}, aj('loquesea')).antes === normal.antes);
+
+        const propio = m.pausasDe({ pausaAntes: 2.5, pausaDespues: 0 }, aj('agil'));
+        comprobar('la pausa de un plano manda sobre el ritmo', propio.antes === 2.5 && propio.despues === 0);
+        comprobar('un valor absurdo se topa', m.pausasDe({ pausaAntes: 999 }, aj('normal')).antes === 10);
+        comprobar('un valor negativo se topa a cero', m.pausasDe({ pausaAntes: -5 }, aj('normal')).antes === 0);
+    }
+
+    /* 17. PLANOS QUE SE HACEN ETERNOS. */
+    {
+        const revision = require('./server/revision');
+        const rev = revision.revisar({
+            shots: [
+                { key: '1.1', selectedImages: ['a.jpg'], voiceDuration: 150, narration: ['x'], voiceFile: 'v.mp3' },
+                { key: '1.2', selectedImages: ['a.jpg', 'b.jpg', 'c.jpg'], voiceDuration: 150, narration: ['x'], voiceFile: 'v.mp3' },
+                { key: '1.3', selectedImages: ['a.jpg'], voiceDuration: 20, narration: ['x'], voiceFile: 'v.mp3' },
+                { key: '1.4', selectedVideo: 'c.mp4', voiceDuration: 200, narration: ['x'], voiceFile: 'v.mp3' },
+            ],
+        });
+        const p = rev.problemas.find((x) => x.clave === 'plano-largo');
+        comprobar('avisa del plano largo con una sola imagen', Boolean(p) && p.nivel === 'aviso');
+        comprobar('solo marca el que lo merece', Boolean(p) && p.planos.length === 1 && /1\.1/.test(p.planos[0]),
+            p ? JSON.stringify(p.planos) : 'no hay aviso');
+        comprobar('un plano largo con VARIAS imagenes no se marca', Boolean(p) && !/1\.2/.test(p.planos.join()));
+        comprobar('un CLIP largo no se marca (ya se mueve solo)', Boolean(p) && !/1\.4/.test(p.planos.join()));
+        comprobar('el resumen trae la duracion total', rev.resumen.duracion === 520, String(rev.resumen.duracion));
+    }
+
     /* --- Banco de pruebas opcional ---------------------------------------- */
     if (process.argv.includes('--bench')) {
         console.log('\n=== MEDICION: encaje blur, antes y despues ===\n');

@@ -334,3 +334,8 @@ details.doc summary { cursor: pointer; color: var(--gold); padding: 6px 0; }
 }
 .previo-progreso { height: 3px; background: rgba(255, 255, 255, .08); }
 .previo-progreso > div { height: 100%; width: 0; background: #d9b45b; transition: width .1s linear; }
+
+/* Arrastrar para reordenar las imagenes de un plano. */
+.thumb[draggable="true"] { cursor: grab; }
+.thumb.arrastrando { opacity: .4; cursor: grabbing; }
+.thumb.encima { outline: 2px dashed #d9b45b; outline-offset: 2px; }

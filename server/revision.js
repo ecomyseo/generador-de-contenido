@@ -28,6 +28,13 @@
 const fs = require('fs');
 const project = require('./project');
 
+/* Segundos a partir de los cuales un plano de UNA sola imagen se hace pesado.
+   No es un capricho: con el zoom por defecto, el Ken Burns deja de percibirse
+   pasados los ~107 s (ver MIN_ZOOM_POR_SEGUNDO en ffmpeg.js), asi que a partir
+   de ahi lo que hay en pantalla es una foto quieta y nada mas. A los 90 ya se
+   nota, y ahora hay solucion: repartir el plano entre varias imagenes. */
+const PLANO_LARGO = 90;
+
 /** El plano tiene imagen o clip elegido, y el fichero existe de verdad? */
 function visualDe(shot) {
     const clip = shot.selectedVideo ? project.abs(shot.selectedVideo) : null;
@@ -91,6 +98,7 @@ function revisar(episode, lang) {
     const sinVoz = [];
     const vozPerdida = [];
     const mudosAdrede = [];
+    const larguisimos = [];
 
     for (let i = 0; i < shots.length; i++) {
         const shot = shots[i];
@@ -102,6 +110,20 @@ function revisar(episode, lang) {
         else if (v.tipo === 'sin-elegir') { sinElegir.push(`${etiqueta} (${v.variantes} sin elegir)`); }
         else if (v.tipo === 'imagen-rota' || v.tipo === 'video-roto') { ficheroPerdido.push(etiqueta); }
         else if (v.tipo === 'imagenes-incompletas') { incompletos.push(`${etiqueta} (faltan ${v.faltan} de ${v.faltan + v.cuantas})`); }
+
+        /* --- planos que se van a hacer eternos --- */
+        const dura = Number(shot.voiceDuration) || Number(shot.suggestedDuration) || 0;
+        /* Cuantas imagenes tiene ASIGNADAS, exista o no el fichero ahora
+           mismo: que falte uno es otro problema y se reporta aparte. Lo que
+           decide si el plano se va a hacer eterno es cuantas hay puestas. */
+        const cuantasImagenes = (Array.isArray(shot.selectedImages) && shot.selectedImages.length)
+            ? shot.selectedImages.length
+            : (shot.selectedImage ? 1 : 0);
+        /* Un CLIP de video no se hace eterno: ya se mueve solo. */
+        const esClip = Boolean(shot.selectedVideo);
+        if (dura >= PLANO_LARGO && cuantasImagenes === 1 && !esClip) {
+            larguisimos.push(etiqueta + ' (' + Math.round(dura) + ' s)');
+        }
 
         /* --- locucion --- */
         const texto = textoDe(shot);
@@ -193,6 +215,18 @@ function revisar(episode, lang) {
         });
     }
 
+    if (larguisimos.length) {
+        problemas.push({
+            nivel: 'aviso',
+            clave: 'plano-largo',
+            titulo: larguisimos.length + (larguisimos.length > 1 ? ' planos se van' : ' plano se va') + ' a hacer eterno',
+            detalle: 'Mas de ' + PLANO_LARGO + ' segundos sobre UNA sola imagen fija: ' + lista(larguisimos) + '.',
+            consejo: 'Ponle varias imagenes con Ctrl+clic en el Editor y se reparten el plano con fundidos. '
+                + 'El Ken Burns tampoco ayuda ahi: pasados los ~107 s el zoom es tan lento que no se percibe.',
+            planos: larguisimos,
+        });
+    }
+
     if (mudosAdrede.length) {
         problemas.push({
             nivel: 'nota', clave: 'sin-texto',
@@ -209,6 +243,7 @@ function revisar(episode, lang) {
         avisos: problemas.filter((p) => p.nivel === 'aviso').length,
         problemas,
         resumen: {
+            duracion: shots.reduce((a, s) => a + (Number(s.voiceDuration) || Number(s.suggestedDuration) || 0), 0),
             planos: shots.length,
             conImagen: shots.length - sinNada.length - sinElegir.length - ficheroPerdido.length,
             conVoz: shots.length - sinVoz.length - vozPerdida.length - mudosAdrede.length,
@@ -227,4 +262,4 @@ function paraLog(rev) {
     });
 }
 
-module.exports = { revisar, paraLog, visualDe, textoDe };
+module.exports = { revisar, paraLog, visualDe, textoDe, PLANO_LARGO };

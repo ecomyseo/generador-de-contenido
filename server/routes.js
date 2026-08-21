@@ -1053,7 +1053,7 @@ router.delete('/episode/:n', wrap(async (req) => {
 
 router.post('/episode/:n/shot/:shotId', wrap(async (req) => {
     const { shot } = project.getShot(req.params.n, req.params.shotId);
-    const allowed = ['imagePrompt', 'videoPrompt', 'camera', 'narration', 'titles', 'notes', 'locked', 'suggestedDuration', 'selectedImage', 'selectedVideo', 'selectedImages'];
+    const allowed = ['imagePrompt', 'videoPrompt', 'camera', 'narration', 'titles', 'notes', 'locked', 'suggestedDuration', 'selectedImage', 'selectedVideo', 'selectedImages', 'pausaAntes', 'pausaDespues'];
     for (const field of allowed) {
         if (req.body[field] !== undefined) {
             shot[field] = req.body[field];
@@ -1335,7 +1335,44 @@ router.get('/episode/:n/revision', wrap(async (req) => {
     const episode = project.getEpisode(epN);
     const cfg = require('./idiomas').del();
     const lang = req.query.lang || cfg.viendo || cfg.principal;
-    return require('./revision').revisar(episode, lang);
+    const rev = require('./revision').revisar(episode, lang);
+
+    /* Y CUANTO VA A TARDAR. Se estima aqui y no en el cliente porque solo el
+       servidor sabe que codificador hay, cuantos planos caben en paralelo y
+       cuantos segmentos siguen valiendo de un montaje anterior. */
+    try {
+        const { getSettings } = require('./config');
+        const s = getSettings();
+        const codecs = require('./codecs');
+        const codec = codecs.elegir(s, false);
+        const formatos = require('./ffmpeg').formatosDe(s.render.orientation || 'horizontal');
+        const conQuemado = Boolean(s.render.burnTitles) || Boolean(s.render.burnSubtitles);
+
+        /* Lo que ya esta montado y sin cambios no se va a volver a hacer. */
+        let yaHechos = 0;
+        try {
+            const cache = require('./cachemontaje');
+            const m = cache.leer(project.buildDir(epN));
+            const cuantos = Object.keys(m.video || {}).length;
+            if (cuantos && rev.resumen.planos) {
+                yaHechos = rev.resumen.duracion * Math.min(1, cuantos / rev.resumen.planos);
+            }
+        } catch (err) { /* sin cache, se estima el episodio entero */ }
+
+        rev.estimacion = require('./estimar').estimar({
+            codec,
+            formato: formatos[0],
+            conQuemado,
+            segundosVideo: rev.resumen.duracion * formatos.length,
+            paralelo: codecs.paralelismo(s, codec),
+            yaHechos: yaHechos * formatos.length,
+        });
+        rev.estimacion.codec = codec.nombre;
+        rev.estimacion.formatos = formatos.length;
+    } catch (err) {
+        rev.estimacion = null;
+    }
+    return rev;
 }));
 
 /**

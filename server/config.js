@@ -229,6 +229,12 @@ const DEFAULT_SETTINGS = {
            plano lleva varias. Se recorta solo si el plano es corto: nunca
            puede comerse mas del 60% de cada imagen. */
         imageFade: 0.8,
+        /* Ritmo: multiplica los silencios que rodean la voz en TODOS los
+           planos. Es lo que mas cambia la sensacion de un documental.
+           agil (0,55) · normal (1) · pausado (1,7) · solemne (2,4)
+           Un plano concreto puede llevar los suyos con pausaAntes y
+           pausaDespues, que mandan sobre esto. */
+        ritmo: 'normal',
         preset: 'medium',
         padStart: 0.35,               // silencio antes de la voz de cada plano
         padEnd: 0.65,                 // silencio despues

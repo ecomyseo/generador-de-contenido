@@ -257,6 +257,22 @@ Turn it off in **Settings → Style → Lip movement** if you prefer the old beh
 
 ---
 
+## Re-assembling costs seconds, not hours
+
+Change one image in a shot and assemble again: **only that shot is redone**. A segment is deterministic — it comes from some images, a duration, a camera move and some settings — so a fingerprint of those inputs is stored, and if nothing changed it gets reused.
+
+And if assembly is interrupted, it **picks up where it left off**: progress is written every ten shots rather than at the end, which is precisely the case that hurts.
+
+It also **tells you how long it will take** before starting. The first time it says so is a guess; after that the number comes from your own previous runs.
+
+### And it flags shots that will drag
+
+More than 90 seconds on a single still image is a photo sitting there for a minute and a half: past ~107 s the Ken Burns move is so slow it stops being perceptible. The pre-flight check points them out, and now there is a fix — split the shot across several images.
+
+### Pacing
+
+**Settings → Assembly → Pacing** scales the silences around the voice: *brisk* for social, *unhurried* for narrated documentary, *solemn* for plenty of air. It is what changes the feel of an episode most. Individual shots can carry their own and they win.
+
 ## Making it not take eight hours
 
 One 200-shot chapter took **eight hours**. Measured where the time went, three things came out:
@@ -343,6 +359,8 @@ server/
   labios.js      lip sync: who talks in each shot and who stays quiet
   codecs.js      what this machine can encode (probed for real, not listed)
   revision.js    whether the episode is ready, before spending hours
+  cachemontaje.js skip shots that have not changed
+  estimar.js     how long it will take, learned from your own runs
   parser.js      marked-up markdown → episodes and shots
   project.js     on-disk state, multi-project, asset management
   studio.js      production operations and assembly orchestration
@@ -364,7 +382,7 @@ Three dependencies: `express`, `ffmpeg-static`, `ffprobe-static`. That's it.
 npm run doctor            # environment, keys and script parsing
 npm test                  # both suites below
 node test-labios.js       # 62 checks: lip sync per provider, provider registration
-node test-montaje.js      # 51 checks: exact duration, fit modes, camera, multi-image shots,
+node test-montaje.js      # 94 checks: exact duration, fit modes, camera, multi-image shots,
                           #   encoders and the pre-flight check
 node scripts/bench-codec.js your-video.mp4   # which encoder suits YOUR machine
 node test-render.js 1     # assembles a full episode from synthetic material, no API calls

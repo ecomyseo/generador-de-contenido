@@ -489,6 +489,42 @@ Ver el episodio **sin codificar nada**: el navegador enseña la imagen a pantall
 
 No enseña Ken Burns, ni rótulos quemados, ni música, ni el encaje al lienzo final. Sirve para lo que sirve: ver si la imagen acompaña al texto y si el episodio se sigue. Con varias imágenes en un plano, se turnan con un fundido de CSS.
 
+### `server/cachemontaje.js` — no rehacer lo que no ha cambiado
+
+Un segmento es **determinista**: sale de unas imágenes, una duración, un movimiento de cámara, un lienzo y unos ajustes de codificación. Con las mismas entradas sale el mismo fichero. Así que se guarda una **huella** de esas entradas junto al segmento y, si coincide y el fichero sigue ahí, se reutiliza.
+
+> Una caché mal invalidada es de lo peor que puede pasar aquí: entrega un episodio con un plano viejo y **nadie se entera**, porque el vídeo sale entero y sin errores. Por eso la huella incluye todo lo que puede cambiar el resultado, y ante la duda se rehace.
+
+Entra en la huella: los ficheros de origen (ruta, **tamaño y fecha**), la duración, la cámara, el tipo de plano, el lienzo, `fps`, `fit`, Ken Burns y su zoom, la transición, el fundido entre imágenes, **el codificador ya resuelto con sus argumentos** —cambiar de libx264 a Quick Sync produce otro fichero— y si es paso intermedio o entrega final.
+
+Y hay un `VERSION` en el módulo: **al tocar el motor de montaje hay que subirlo**, y toda la caché anterior queda invalidada de golpe. Es la red de seguridad para cuando se cambie algo y no se caiga en la cuenta de que afectaba a la huella.
+
+Antes se vaciaba la carpeta de trabajo entera al empezar. Ahora `limpiar()` conserva lo vigente y tira el resto: los intermedios grandes (`video.mp4`, las pistas de audio, el MP4 final) se rehacen siempre y ocupan cientos de megas.
+
+**Reanudar** sale de aquí sin código extra: el manifiesto se guarda **cada 10 planos**, no al final. Si se corta la luz en el plano 180, la próxima vez los anteriores están anotados y se reutilizan. Guardarlo solo al terminar no habría servido justo en el caso que duele.
+
+`options.rehacer` descarta la caché y empieza limpio.
+
+### `server/estimar.js` — cuánto va a tardar
+
+No se puede calcular con una fórmula fija: depende de la CPU, de si hay GPU, de la resolución, de si hay fondos desenfocados y de si se queman rótulos. Así que **se mide**: cada montaje anota cuánto ha tardado por segundo de vídeo, y eso alimenta la estimación del siguiente.
+
+Se guardan las últimas 20 medidas de cada combinación `codificador|resolución|quemado` y se usa la **mediana**, no la media: un montaje que se quedó esperando porque el usuario abrió otra cosa no debe estropear la estimación. La primera vez sale de una tabla base y **se dice que es a ojo**.
+
+> Solo se apunta si **no se ha reaprovechado nada**. Un montaje que reutilizó 190 de 200 planos tardó poquísimo, y meter ese dato en el histórico haría que la siguiente estimación prometiera diez minutos para un episodio que se monta de cero.
+
+### Ritmo y silencios
+
+`render.ritmo` multiplica los silencios que rodean la voz en todos los planos: `agil` 0,55 · `normal` 1 · `pausado` 1,7 · `solemne` 2,4. Es lo que más cambia la sensación de un documental, y antes había que tocar `padStart` y `padEnd` a mano sabiendo lo que se hacía.
+
+Un plano concreto puede llevar los suyos (`shot.pausaAntes`, `shot.pausaDespues`) y **mandan sobre el ritmo**: un silencio antes de la frase que remata un bloque vale más que cualquier efecto, y eso no se decide en Ajustes para todo el episodio. Topados entre 0 y 10 s para que un valor absurdo no convierta un plano de 8 segundos en uno de tres minutos.
+
+### Planos que se hacen eternos
+
+La revisión avisa de los planos de **más de 90 segundos sobre una sola imagen fija**. No es un capricho: con el zoom por defecto el Ken Burns deja de percibirse pasados los ~107 s (ver `MIN_ZOOM_POR_SEGUNDO`), así que lo que queda en pantalla es una foto quieta minuto y medio.
+
+Se mira cuántas imágenes tiene **asignadas**, exista o no el fichero ahora mismo —que falte uno es otro problema y se reporta aparte—. Un clip de vídeo no se marca: ya se mueve solo.
+
 ### Pruebas del motor de montaje
 
 `node test-montaje.js` (27 comprobaciones, no gasta API: el material lo fabrica ffmpeg). Vigila, por orden de importancia, que **la duración del segmento sale exacta** —todo el programa se apoya en que el plano dura lo que dura la locución—, que ninguna combinación se cuelga, y que los tres encajes y los dos tipos de fuente producen un MP4 válido. Con `--bench` mide además el encaje `blur`.

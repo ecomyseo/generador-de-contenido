@@ -1073,6 +1073,7 @@ function shotHtml(shot, t) {
         const orden = elegidas.indexOf(img.file);
         return `
     <div class="thumb ${orden >= 0 ? 'on' : ''}" data-pick-image="${esc(img.file)}"
+         ${orden >= 0 && elegidas.length > 1 ? 'draggable="true"' : ''}
          title="${esc(img.provider + ' · ' + img.model)}${orden >= 0 ? ` · ${orden + 1}ª de ${elegidas.length}` : ''} — clic para elegir, Ctrl+clic para anadirla a la secuencia">
       <img src="/assets/${esc(img.file)}" loading="lazy"><span class="x" data-del-image="${esc(img.file)}">x</span>
       ${orden >= 0 && elegidas.length > 1 ? `<span class="orden">${orden + 1}</span>` : ''}
@@ -1157,6 +1158,7 @@ function shotHtml(shot, t) {
         <textarea rows="2" data-field="videoPrompt" data-shot="${esc(shot.id)}" ${shot.kind === 'screenshot' ? 'hidden' : ''}>${esc(shot.videoPrompt)}</textarea>
         <div class="row" style="margin-top:6px" ${shot.kind === 'screenshot' ? 'hidden' : ''}>
           <button class="small" data-gen-video="${esc(shot.id)}" ${shot.selectedImage ? '' : 'disabled title="Genera antes una imagen"'}>Animar (${shot.suggestedDuration || 6}s)</button>
+          <button class="small" data-previo-plano="${esc(shot.id)}" title="Ver SOLO este plano: la imagen a pantalla completa con su locucion. No codifica nada.">👁 Ver este plano</button>
           <button class="small" data-improve-video="${esc(shot.id)}">Mejorar prompt con IA</button>
           ${shot.selectedVideo ? `<button class="small danger" data-unpick-video="${esc(shot.id)}">Usar solo la imagen</button>` : ''}
         </div>
@@ -1355,6 +1357,57 @@ function bindShot(shot) {
             openEpisode(ep);
         };
     });
+    /* Previo de un solo plano. */
+    root.querySelectorAll('[data-previo-plano]').forEach((el) => {
+        el.onclick = () => abrirPrevio(el.dataset.previoPlano);
+    });
+
+    /* Reordenar las imagenes del plano arrastrandolas.
+       Solo se arrastran las ELEGIDAS, y solo cuando hay mas de una: es lo unico
+       que tiene orden. Arrastrar una que no esta en la secuencia no significa
+       nada, asi que esas ni llevan draggable. */
+    let arrastrando = null;
+    root.querySelectorAll('[data-pick-image][draggable="true"]').forEach((el) => {
+        el.addEventListener('dragstart', (e) => {
+            arrastrando = el.dataset.pickImage;
+            el.classList.add('arrastrando');
+            e.dataTransfer.effectAllowed = 'move';
+            /* Firefox no inicia el arrastre sin datos puestos. */
+            try { e.dataTransfer.setData('text/plain', arrastrando); } catch (err) { /* da igual */ }
+        });
+        el.addEventListener('dragend', () => {
+            arrastrando = null;
+            root.querySelectorAll('.thumb').forEach((x) => x.classList.remove('arrastrando', 'encima'));
+        });
+        el.addEventListener('dragover', (e) => {
+            if (!arrastrando || el.dataset.pickImage === arrastrando) { return; }
+            e.preventDefault();
+            e.dataTransfer.dropEffect = 'move';
+            el.classList.add('encima');
+        });
+        el.addEventListener('dragleave', () => el.classList.remove('encima'));
+        el.addEventListener('drop', async (e) => {
+            e.preventDefault();
+            el.classList.remove('encima');
+            const soltado = el.dataset.pickImage;
+            if (!arrastrando || arrastrando === soltado) { return; }
+
+            const orden = (Array.isArray(shot.selectedImages) && shot.selectedImages.length
+                ? shot.selectedImages.slice()
+                : (shot.selectedImage ? [shot.selectedImage] : []));
+            const desde = orden.indexOf(arrastrando);
+            const hasta = orden.indexOf(soltado);
+            if (desde < 0 || hasta < 0) { return; }
+
+            orden.splice(hasta, 0, orden.splice(desde, 1)[0]);
+            try {
+                await post(`/episode/${ep}/shot/${shot.id}`, { selectedImages: orden });
+                toast('Orden cambiado', 'ok');
+                openEpisode(ep);
+            } catch (err) { fail(err); }
+        });
+    });
+
     root.querySelectorAll('[data-pick-video]').forEach((el) => {
         el.onclick = async (e) => {
             if (e.target.dataset.delVideo) {
@@ -3292,6 +3345,14 @@ function renderSettings() {
       contenido en una franja central con dos tercios de fondo borroso). Al reves —material horizontal en
       un video vertical— lo deja entero con fondo desenfocado, porque recortando un 16:9 solo queda el 32%
       del ancho y se parte el encuadre. Las capturas de pantalla no se recortan nunca, elijas lo que elijas.</span></label>
+    <label class="field"><span>Ritmo</span><select data-render="ritmo">
+      ${[['agil', 'Agil — encadenado, para redes y videos cortos'],
+         ['normal', 'Normal'],
+         ['pausado', 'Pausado — deja respirar, para documental narrado'],
+         ['solemne', 'Solemne — mucho aire entre frases']]
+        .map(([v, txt]) => `<option value="${v}"${(s.render.ritmo || 'normal') === v ? ' selected' : ''}>${txt}</option>`).join('')}
+      </select><span class="hint">Multiplica los silencios que rodean la voz en todos los planos. Es lo que mas
+      cambia la sensacion del episodio. Un plano concreto puede llevar los suyos y manda sobre esto.</span></label>
     <label class="field"><span>Transicion</span><select data-render="transition">
       <option value="fade" ${s.render.transition === 'fade' ? 'selected' : ''}>Fundido a negro</option>
       <option value="cut" ${s.render.transition === 'cut' ? 'selected' : ''}>Corte seco</option>

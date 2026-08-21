@@ -131,6 +131,39 @@ node scripts/bench-codec.js tu-video.mp4
 
 Y **Planos a la vez** controla cuántos se montan en paralelo. En 0 lo decide el programa según tus núcleos y, si codificas por GPU, según cuántas sesiones admite la tarjeta.
 
+### Remontar ya no cuesta lo mismo
+
+Cambias la imagen de un plano y vuelves a montar: **solo se rehace ese plano**. Los demás estaban ya hechos y sin cambios, así que se reaprovechan. En el log te dice cuántos.
+
+Y si el montaje se corta —se va la luz, cierras el programa, cancelas— al volver a darle **sigue donde estaba**. Se anota el progreso cada diez planos.
+
+Si alguna vez algo huele raro y sospechas de lo guardado, hay una opción para descartarlo y montar de cero.
+
+### Te dice cuánto va a tardar
+
+Antes de empezar, y en el log al arrancar el montaje. La primera vez es un cálculo a ojo y te lo dice; a partir del segundo montaje en tu máquina, el número sale de **lo que tardaron los tuyos** y acierta.
+
+### Ritmo: lo que más cambia la sensación
+
+**Ajustes → Montaje → Ritmo.** Multiplica los silencios que rodean la voz en todo el episodio:
+
+| Ritmo | Para qué |
+|---|---|
+| **Ágil** | Encadenado, sin respiro. Redes y vídeos cortos |
+| **Normal** | Lo de siempre |
+| **Pausado** | Deja respirar. Documental narrado |
+| **Solemne** | Mucho aire entre frases |
+
+Y un plano concreto puede llevar los suyos, que mandan sobre esto: un silencio antes de la frase que remata un bloque vale más que cualquier efecto.
+
+### Ver un solo plano
+
+Botón **👁 Ver este plano** en cada plano del Editor. La imagen a pantalla completa con su locución, sin codificar nada. Para comprobar uno concreto sin pasar por el episodio entero.
+
+### Reordenar las imágenes de un plano
+
+Cuando un plano lleva varias, **arrástralas** para cambiar el orden en que aparecen. El número de cada una te dice en qué posición va.
+
 ### Que los personajes muevan la boca cuando toca
 
 En **Ajustes → Estilo → Movimiento de labios**. Existe porque los modelos de vídeo, en cuanto ven una cara, la ponen a hablar —aunque quien hable sea el narrador, que no está en pantalla—. El resultado era gente moviendo los labios sin decir nada, descuadrada con una voz que no era suya.

@@ -286,6 +286,22 @@ Se apaga en **Ajustes → Estilo → Movimiento de labios** si prefieres el comp
 
 ---
 
+## Remontar cuesta segundos, no horas
+
+Cambias la imagen de un plano y vuelves a montar: **solo se rehace ese plano**. Un segmento es determinista —sale de unas imágenes, una duración, una cámara y unos ajustes— así que se guarda una huella de esas entradas y, si nada ha cambiado, se reaprovecha.
+
+Y si el montaje se corta a medias, al volver **sigue donde estaba**: el progreso se anota cada diez planos, no al final, que es justo el caso que duele.
+
+Además **te dice cuánto va a tardar** antes de empezar. La primera vez es a ojo y lo avisa; después el número sale de lo que tardaron tus propios montajes.
+
+### Y avisa de los planos que se van a hacer eternos
+
+Más de 90 segundos sobre una sola imagen fija es una foto quieta minuto y medio: pasados los ~107 s el Ken Burns es tan lento que ni se percibe. La revisión previa te los señala, y ahora tiene arreglo — repartir el plano entre varias imágenes.
+
+### Ritmo
+
+**Ajustes → Montaje → Ritmo** multiplica los silencios que rodean la voz: *ágil* para redes, *pausado* para documental narrado, *solemne* para dejar mucho aire. Es lo que más cambia la sensación del episodio. Un plano concreto puede llevar los suyos y mandan sobre esto.
+
 ## Que no tarde ocho horas
 
 Un capítulo de 200 planos llegó a tardar **ocho horas**. Medido dónde se iba el tiempo, salieron tres cosas:
@@ -368,6 +384,8 @@ server/
   labios.js      sincronía labial: quién habla en cada plano y quién calla
   codecs.js      qué sabe codificar esta máquina (los prueba de verdad)
   revision.js    si el episodio está listo, antes de gastar horas
+  cachemontaje.js no rehacer los planos que no han cambiado
+  estimar.js     cuánto va a tardar, medido de tus montajes anteriores
   parser.js      markdown con marcadores → episodios y planos
   project.js     estado en disco, multi-proyecto, gestión de material
   studio.js      operaciones de producción y orquestación del montaje
@@ -388,7 +406,7 @@ Tres dependencias: `express`, `ffmpeg-static`, `ffprobe-static`. Nada más.
 ```bash
 npm run doctor            # entorno, claves y parseo de guiones
 node test-labios.js       # 62 comprobaciones: sincronía labial por proveedor y alta de Grok
-node test-montaje.js      # 51 comprobaciones: duración exacta, encajes, cámara, varias imágenes,
+node test-montaje.js      # 94 comprobaciones: duración exacta, encajes, cámara, varias imágenes,
                           #   codificadores y revisión previa
 node scripts/bench-codec.js tu-video.mp4   # qué codificador conviene en TU máquina
 node test-render.js 1     # monta un episodio con material sintético, sin gastar API
