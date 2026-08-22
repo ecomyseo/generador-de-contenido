@@ -268,6 +268,26 @@ const DEFAULT_SETTINGS = {
         burnSubtitles: false,         // quemar subtitulos de la narracion
         titleFont: 'Georgia',
         subtitleFont: 'Arial',
+        /* Diseno del rotulo. Ver server/rotulos.js:
+           documental · noticias · minimal · impacto · manuscrito · tecnico */
+        rotuloDiseno: 'documental',
+        /* Subtitulos con la palabra que se dice RESALTADA, en .ass. Es lo que
+           funciona en vertical. El .srt sigue saliendo aparte para YouTube. */
+        subResalte: true,
+        subColor: 'FFFFFF',
+        subColorActivo: 'FFD84D',
+        subPalabras: 0,          // 0 = automatico segun orientacion
+        /* Zona segura: las plataformas tapan parte del video con su interfaz.
+           Los rotulos y los subtitulos se apartan de ahi. false lo desactiva. */
+        zonaSegura: true,
+        /* Caretas OPCIONALES: rutas relativas al proyecto. Se pegan al final
+           del todo, cuando el episodio ya esta montado, para no tener que
+           desplazar los tiempos de rotulos y subtitulos. Vacio = sin careta. */
+        careta: '',
+        cierre: '',
+        /* Transicion entre las imagenes de un MISMO plano. xfade trae mas de
+           cuarenta; en rotulos.js estan las que quedan bien con material fijo. */
+        imageTransition: 'fade',
     },
 };
 

@@ -190,6 +190,66 @@ En cada plano del Editor hay un desplegable de encaje. Normalmente el de Ajustes
 - **Se quita el silencio que dejan las voces al principio.** Media décima aquí y allá, y el episodio entero se iba haciendo más lento.
 - **Avisa si una locución existe pero no suena.** Ese plano iría mudo sin que nada fallase.
 
+### Los rotulos, con el diseno que quieras
+
+**Ajustes → Montaje → Diseno de los rotulos.** Seis a elegir, y cada uno cambia fuente, color, tamano, posicion y como entra:
+
+| Diseno | Para que |
+|---|---|
+| **Documental** | Dorado con remate, abajo. El de siempre |
+| **Noticias** | Banda solida inferior. Se lee sobre cualquier imagen |
+| **Minimal** | Blanco fino, sin adornos |
+| **Impacto** | Grande y centrado. Para videos cortos, se lee en un movil |
+| **Manuscrito** | Cursiva con remate. Historia, epoca |
+| **Tecnico** | Monoespaciado arriba. Tutoriales, datos |
+
+### Subtitulos con la palabra resaltada
+
+Lo que funciona en vertical: se ve marcada la palabra que se esta diciendo. Se activa en **Ajustes → Montaje**, y puedes cambiar los dos colores y cuantas palabras salen a la vez.
+
+> **La sincronia es aproximada.** Se calcula por la longitud de cada palabra, no escuchando el audio, asi que con cifras y siglas se desvia un poco. Para seguir la frase con la vista va de sobra.
+
+El `.srt` normal **sigue saliendo aparte** para subirlo a YouTube como pista de subtitulos.
+
+### Zona segura
+
+Las apps te tapan parte del video con sus botones: en vertical, TikTok se come como el 20 % de abajo y YouTube el 10 % de arriba. Con la zona segura activada, los rotulos y los subtitulos se apartan de ahi y se leen. Se puede desactivar.
+
+### Careta y cierre
+
+**Ajustes → Montaje.** Pones la ruta a un MP4 y se pega delante o detras del episodio. **Son opcionales**: en blanco, todo va como antes.
+
+Se adaptan solas a la resolucion y a los fotogramas de tu episodio, y si el clip no trae audio se le pone silencio. Los capitulos de YouTube se desplazan solos lo que dure la cabecera.
+
+### Buscar y reemplazar — Ctrl+F
+
+Busca por todo el episodio en la narracion, los rotulos, los prompts, la camara y las notas. Te ensena donde esta cada coincidencia con su contexto y te lleva al plano.
+
+Para reemplazar, **primero se prueba**: te dice cuantas cosas cambiarian y en cuantos planos, sin tocar nada. Y sobre todo te avisa de los planos que **ya tienen la voz grabada**, porque cambiar el texto no cambia el audio: esos hay que volver a locutarlos o el video dira una cosa y los subtitulos otra.
+
+### Atajos de teclado
+
+Pulsa **?** para verlos. Los principales:
+
+| Tecla | Que hace |
+|---|---|
+| **Ctrl + F** | Buscar y reemplazar |
+| **Ctrl + P** | Previo del episodio |
+| **1 … 7** | Saltar de pestana |
+| **Esc** | Cerrar lo que este abierto |
+
+### Cuanto va a costar — boton 💶
+
+Antes de generar. Te dice lo que costaria lo que falta y lo que costaria rehacerlo todo, desglosado.
+
+> Son ordenes de magnitud, no una factura: los precios cambian y dependen de tu plan, y estan redondeados **hacia arriba**. Lo que de verdad gastas lo dice la consola de cada proveedor, y el tope diario de Ajustes sigue siendo la unica red de seguridad real.
+
+### Plantillas
+
+**Ajustes → Plantillas.** Guarda el look de una serie —estilo, voz, ritmo, montaje y proveedores— y aplicalo al siguiente proyecto sin volver a configurarlo todo. Son **opcionales**.
+
+No guardan tus claves de API ni las rutas de tu disco: eso es de este ordenador, no de la serie.
+
 ### Que los personajes muevan la boca cuando toca
 
 En **Ajustes → Estilo → Movimiento de labios**. Existe porque los modelos de vídeo, en cuanto ven una cara, la ponen a hablar —aunque quien hable sea el narrador, que no está en pantalla—. El resultado era gente moviendo los labios sin decir nada, descuadrada con una voz que no era suya.

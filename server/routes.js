@@ -1382,6 +1382,131 @@ router.get('/episode/:n/revision', wrap(async (req) => {
  * porque que ffmpeg lo traiga compilado no significa que la maquina lo tenga.
  * Despues va de una cache en disco.
  */
+/* ------------------------------------------ buscar y reemplazar -------- */
+
+router.get('/episode/:n/buscar', wrap(async (req) => {
+    const episode = project.getEpisode(Number(req.params.n));
+    return require('./buscar').buscar(episode, req.query.q, {
+        campos: req.query.campos ? String(req.query.campos).split(',') : null,
+        sensible: req.query.sensible === '1',
+        palabraEntera: req.query.palabra === '1',
+        regex: req.query.regex === '1',
+    });
+}));
+
+/**
+ * Reemplazar. Con `simular` no toca nada y solo cuenta que pasaria, que es lo
+ * que se ensena antes de confirmar: un reemplazo mal hecho sobre 200 planos no
+ * tiene vuelta atras.
+ */
+router.post('/episode/:n/reemplazar', wrap(async (req) => {
+    const epN = Number(req.params.n);
+    const episode = project.getEpisode(epN);
+    const b = req.body || {};
+    const r = require('./buscar').reemplazar(episode, b.buscar, b.reemplazar, {
+        campos: b.campos,
+        planos: b.planos,
+        sensible: Boolean(b.sensible),
+        palabraEntera: Boolean(b.palabraEntera),
+        regex: Boolean(b.regex),
+        simular: Boolean(b.simular),
+    });
+    if (!b.simular && r.cambios) {
+        project.save();
+    }
+    return r;
+}));
+
+/* --------------------------------------------------- coste estimado ---- */
+
+router.get('/episode/:n/coste', wrap(async (req) => {
+    const episode = project.getEpisode(Number(req.params.n));
+    const settings = require('./config').getSettings();
+    const soloFaltantes = req.query.todo !== '1';
+    if (req.query.op) {
+        return require('./costes').estimar({ operacion: String(req.query.op), episode, settings, soloFaltantes });
+    }
+    return require('./costes').estimarTodo({ episode, settings, soloFaltantes });
+}));
+
+/* ------------------------------------------------------- plantillas ---- */
+
+/**
+ * PLANTILLAS. Guardan el "look" de una serie —estilo, voz, ritmo, montaje,
+ * proveedores— para reutilizarlo en el siguiente proyecto sin volver a
+ * configurarlo todo.
+ *
+ * NO guardan claves de API ni rutas del disco: eso es de la maquina, no de la
+ * serie, y meterlo haria que una plantilla compartida apuntara a carpetas que
+ * no existen en el otro ordenador.
+ */
+const PLANTILLA_CAMPOS = ['providers', 'models', 'style', 'voice', 'render', 'freepik', 'localMedia'];
+
+function ficheroPlantillas() {
+    return require('path').join(require('./config').DATA_DIR, 'plantillas.json');
+}
+
+function leerPlantillas() {
+    try {
+        return JSON.parse(fs.readFileSync(ficheroPlantillas(), 'utf8'));
+    } catch (err) {
+        return {};
+    }
+}
+
+router.get('/plantillas', wrap(async () => {
+    const p = leerPlantillas();
+    return Object.keys(p).map((nombre) => ({
+        nombre,
+        cuando: p[nombre].cuando,
+        que: PLANTILLA_CAMPOS.filter((c) => p[nombre].ajustes && p[nombre].ajustes[c]),
+    }));
+}));
+
+router.post('/plantillas', wrap(async (req) => {
+    const nombre = String((req.body || {}).nombre || '').trim().slice(0, 60);
+    if (!nombre) {
+        throw new Error('Ponle un nombre a la plantilla.');
+    }
+    const s = require('./config').getSettings();
+    const ajustes = {};
+    for (const c of PLANTILLA_CAMPOS) {
+        if (s[c] !== undefined) { ajustes[c] = JSON.parse(JSON.stringify(s[c])); }
+    }
+    /* La carpeta del guion NO va: es de este proyecto, no del estilo. */
+    delete ajustes.sourceDir;
+
+    const todas = leerPlantillas();
+    todas[nombre] = { cuando: new Date().toISOString(), ajustes };
+    fs.mkdirSync(require('path').dirname(ficheroPlantillas()), { recursive: true });
+    fs.writeFileSync(ficheroPlantillas(), JSON.stringify(todas, null, 2));
+    return { nombre, guardada: true };
+}));
+
+router.post('/plantillas/aplicar', wrap(async (req) => {
+    const nombre = String((req.body || {}).nombre || '');
+    const todas = leerPlantillas();
+    if (!todas[nombre]) {
+        throw new Error('No existe la plantilla "' + nombre + '".');
+    }
+    /* Se aplica SOBRE lo que hay, no se sustituye: asi una plantilla antigua a
+       la que le falten ajustes nuevos no los borra. */
+    return require('./config').saveSettings(todas[nombre].ajustes);
+}));
+
+router.post('/plantillas/borrar', wrap(async (req) => {
+    const nombre = String((req.body || {}).nombre || '');
+    const todas = leerPlantillas();
+    delete todas[nombre];
+    fs.writeFileSync(ficheroPlantillas(), JSON.stringify(todas, null, 2));
+    return { borrada: nombre };
+}));
+
+router.get('/rotulos/disenos', wrap(async () => {
+    const d = require('./rotulos').DISENOS;
+    return Object.keys(d).map((id) => ({ id, nombre: d[id].nombre, nota: d[id].nota }));
+}));
+
 router.get('/codecs', wrap(async (req) => {
     if (req.query.rehacer === '1') {
         await require('./codecs').detectarAsync(true);

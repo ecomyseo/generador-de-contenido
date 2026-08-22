@@ -257,6 +257,24 @@ Turn it off in **Settings → Style → Lip movement** if you prefer the old beh
 
 ---
 
+## Subtitles with the spoken word highlighted
+
+What works in vertical: the word being said is highlighted, which holds attention far better than a static block of text. The plain `.srt` is still produced separately for YouTube.
+
+> Timing is **approximate**: it is worked out from how long each word takes to say, not by listening to the audio. Plenty for following along; not enough for dubbing.
+
+And **titles now have six designs** — documentary, news, minimal, impact, manuscript, technical — each with its own font, colour, size and position.
+
+## Intro, outro and safe area
+
+Drop in an MP4 for the front and another for the end; they adapt themselves to your episode resolution and frame rate. **Optional.**
+
+And titles keep clear of where the apps put their own interface: in vertical, TikTok covers roughly the bottom 20% and YouTube the top 10%.
+
+## Find and replace
+
+**Ctrl+F**, across narration, titles, prompts and notes. Replacement is previewed before it applies, and **it flags the shots whose voice is already recorded**: changing the text does not change the audio, so those have to be re-narrated.
+
 ## Audio comes out at the level YouTube expects
 
 Without touching anything. Platforms **normalise everything** you upload to about -14 LUFS: if your episode is quieter they turn it up, and the background hiss comes up with it; if it is louder they turn it down and it loses punch. It now arrives already in the right place.
@@ -371,6 +389,9 @@ server/
   revision.js    whether the episode is ready, before spending hours
   cachemontaje.js skip shots that have not changed
   estimar.js     how long it will take, learned from your own runs
+  rotulos.js     title designs and highlighted subtitles
+  buscar.js      find and replace across the whole episode
+  costes.js      what it will cost, before you press the button
   parser.js      marked-up markdown → episodes and shots
   project.js     on-disk state, multi-project, asset management
   studio.js      production operations and assembly orchestration
@@ -392,7 +413,9 @@ Three dependencies: `express`, `ffmpeg-static`, `ffprobe-static`. That's it.
 npm run doctor            # environment, keys and script parsing
 npm test                  # both suites below
 node test-labios.js       # 62 checks: lip sync per provider, provider registration
-node test-montaje.js      # 117 checks: exact duration, fit modes, camera, multi-image shots,
+node test-montaje.js      # 117 checks
+node test-buscar.js       # 19 for find/replace and cost estimation
+npm run comprobar-ui      # loads the UI in Electron and looks for errors: exact duration, fit modes, camera, multi-image shots,
                           #   encoders and the pre-flight check
 node scripts/bench-codec.js your-video.mp4   # which encoder suits YOUR machine
 node test-render.js 1     # assembles a full episode from synthetic material, no API calls

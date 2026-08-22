@@ -2883,6 +2883,34 @@ document.getElementById('btnTraducirTodos').onclick = async () => {
 /* BORRADOR. Monta de verdad, pero a un tercio de lado y con el codificador a
    toda pastilla: para comprobar si el ritmo se sostiene o si una imagen
    desentona no hace falta 1080p ni media hora de espera. */
+document.getElementById('btnBuscar').onclick = () => abrirBuscar();
+
+/* CUANTO COSTARIA. Ya hay control de gasto y tope diario, pero uno se
+   entera DESPUES. Esto lo dice antes: 600 imagenes son 600 imagenes. */
+document.getElementById('btnCoste').onclick = async () => {
+    if (!state.epN) { return toast('Abre un episodio primero', 'err'); }
+    try {
+        const falta = await get(`/episode/${state.epN}/coste`);
+        const todo = await get(`/episode/${state.epN}/coste?todo=1`);
+        const linea = (p) => `  ${p.operacion.padEnd(10)} ${p.texto.padEnd(24)} ${p.detalle}`;
+        const partes = [
+            'COSTE ESTIMADO DE ESTE EPISODIO',
+            '',
+            'LO QUE FALTA POR GENERAR: ' + falta.texto,
+        ].concat(falta.partes.map(linea)).concat([
+            '',
+            'SI SE REHICIERA TODO: ' + todo.texto,
+        ]).concat(todo.partes.map(linea)).concat([
+            '',
+            'Son ordenes de magnitud, no una factura: los precios cambian y',
+            'dependen de tu plan, y estan redondeados HACIA ARRIBA a proposito.',
+            'Lo que de verdad gastas lo dice la consola de cada proveedor, y el',
+            'tope diario de Ajustes es la unica red de seguridad real.',
+        ]);
+        window.alert(partes.join(String.fromCharCode(10)));
+    } catch (err) { fail(err); }
+};
+
 document.getElementById('btnBorrador').onclick = async () => {
     try {
         const lang = idiomaViendo();
@@ -3142,6 +3170,76 @@ async function loadSettings() {
  * siempre, esten o no la tarjeta y el driver. Elegir uno que no existe hace
  * que el montaje falle a mitad, cuando ya se han invertido horas.
  */
+/** Disenos de rotulo disponibles, con su descripcion. */
+async function pintarDisenos(s) {
+    const sel = document.getElementById('selDiseno');
+    if (!sel) { return; }
+    try {
+        const lista = await get('/rotulos/disenos');
+        sel.innerHTML = lista.map((d) => `<option value="${esc(d.id)}"${(s.render.rotuloDiseno || 'documental') === d.id ? ' selected' : ''}>${esc(d.nombre)}</option>`).join('');
+        const nota = () => {
+            const d = lista.find((x) => x.id === sel.value);
+            document.getElementById('hintDiseno').textContent = d ? d.nota : '';
+        };
+        sel.addEventListener('change', nota);
+        nota();
+    } catch (err) { /* si falla, queda el desplegable con el de por defecto */ }
+}
+
+/**
+ * PLANTILLAS. Guardan el look de una serie para reutilizarlo.
+ * NO guardan claves ni rutas del disco: eso es de la maquina, no de la serie.
+ */
+async function pintarPlantillas() {
+    const caja = document.getElementById('plantillasBox');
+    if (!caja) { return; }
+    try {
+        const lista = await get('/plantillas');
+        caja.innerHTML = `
+      <div class="row">
+        <input type="text" id="plantillaNombre" placeholder="Nombre de la plantilla" style="max-width:280px">
+        <button class="small" id="plantillaGuardar">Guardar los ajustes de ahora</button>
+      </div>
+      ${lista.length ? lista.map((p) => `
+        <div class="row" style="margin-top:6px">
+          <b style="min-width:220px">${esc(p.nombre)}</b>
+          <span class="hint" style="flex:1">${esc((p.que || []).join(', '))}</span>
+          <button class="small" data-plantilla-aplicar="${esc(p.nombre)}">Aplicar</button>
+          <button class="small" data-plantilla-borrar="${esc(p.nombre)}">Borrar</button>
+        </div>`).join('')
+            : '<div class="hint" style="margin-top:8px">Todavia no has guardado ninguna.</div>'}`;
+
+        document.getElementById('plantillaGuardar').onclick = async () => {
+            const nombre = document.getElementById('plantillaNombre').value.trim();
+            if (!nombre) { return toast('Ponle un nombre', 'err'); }
+            try {
+                await post('/plantillas', { nombre });
+                toast('Plantilla "' + nombre + '" guardada', 'ok');
+                pintarPlantillas();
+            } catch (err) { fail(err); }
+        };
+        caja.querySelectorAll('[data-plantilla-aplicar]').forEach((b) => {
+            b.onclick = async () => {
+                const n = b.dataset.plantillaAplicar;
+                if (!window.confirm(`Aplicar la plantilla "${n}"?\n\nSustituye estilo, voz, montaje y proveedores por los suyos. Las claves de API no se tocan.`)) { return; }
+                try {
+                    await post('/plantillas/aplicar', { nombre: n });
+                    toast('Plantilla aplicada', 'ok');
+                    loadSettings();
+                } catch (err) { fail(err); }
+            };
+        });
+        caja.querySelectorAll('[data-plantilla-borrar]').forEach((b) => {
+            b.onclick = async () => {
+                try {
+                    await post('/plantillas/borrar', { nombre: b.dataset.plantillaBorrar });
+                    pintarPlantillas();
+                } catch (err) { fail(err); }
+            };
+        });
+    } catch (err) { caja.innerHTML = '<div class="hint">No he podido cargar las plantillas.</div>'; }
+}
+
 async function pintarCodecs(s) {
     const sel = document.getElementById('selEncoder');
     const hint = document.getElementById('hintEncoder');
@@ -3321,6 +3419,8 @@ function renderSettings() {
        segundos: se prueba cada uno de verdad, ya que estar compilado en ffmpeg
        no significa que la maquina lo tenga. Despues sale de una cache. */
     pintarCodecs(s);
+    pintarDisenos(s);
+    pintarPlantillas();
 
     /* IA en tu ordenador y otros servicios */
     pintarIaLocal();
@@ -3433,6 +3533,48 @@ function renderSettings() {
       <option value="true" ${s.render.musicDuck ? 'selected' : ''}>Si</option>
       <option value="false" ${s.render.musicDuck ? '' : 'selected'}>No</option>
     </select></label>
+    <label class="field"><span>Diseno de los rotulos</span>
+      <select data-render="rotuloDiseno" id="selDiseno">
+        <option value="documental">Documental — dorado con remate, abajo</option>
+      </select>
+      <span class="hint" id="hintDiseno">El diseno cambia fuente, color, tamano, posicion y efecto de entrada.</span></label>
+    <label class="field"><span>Subtitulos con la palabra resaltada</span>
+      <select data-render="subResalte">
+        <option value="true"${s.render.subResalte !== false ? ' selected' : ''}>Si — la palabra que se dice, marcada</option>
+        <option value="false"${s.render.subResalte === false ? ' selected' : ''}>No — subtitulo plano de siempre</option>
+      </select>
+      <span class="hint">Es lo que funciona en vertical. <b>La sincronia es aproximada</b>: se calcula por la longitud
+      de cada palabra, no escuchando el audio, asi que con cifras y siglas se desvia un poco.
+      El <span class="mono">.srt</span> normal sigue saliendo aparte para subirlo a YouTube.</span></label>
+    <div class="grid-3">
+      <label class="field"><span>Color del subtitulo</span><input type="text" data-render="subColor" value="${esc(s.render.subColor || 'FFFFFF')}"></label>
+      <label class="field"><span>Color de la palabra activa</span><input type="text" data-render="subColorActivo" value="${esc(s.render.subColorActivo || 'FFD84D')}"></label>
+      <label class="field"><span>Palabras a la vez (0 = auto)</span><input type="number" min="0" max="14" data-render="subPalabras" value="${s.render.subPalabras || 0}"></label>
+    </div>
+    <label class="field"><span>Respetar la zona segura</span>
+      <select data-render="zonaSegura">
+        <option value="true"${s.render.zonaSegura !== false ? ' selected' : ''}>Si (recomendado)</option>
+        <option value="false"${s.render.zonaSegura === false ? ' selected' : ''}>No, pegado al borde</option>
+      </select>
+      <span class="hint">Las apps tapan parte del video con su interfaz: en vertical, TikTok se come el 20% de abajo
+      y YouTube el 10% de arriba. Los rotulos y los subtitulos se apartan de ahi para que se lean.</span></label>
+    <label class="field"><span>Transicion entre las imagenes de un mismo plano</span>
+      <select data-render="imageTransition">
+        ${[['fade','Fundido'],['dissolve','Disolucion'],['fadeblack','Por negro'],['fadewhite','Por blanco'],
+           ['wipeleft','Barrido a la izquierda'],['wiperight','Barrido a la derecha'],
+           ['slideleft','Deslizar izquierda'],['slideright','Deslizar derecha'],
+           ['circleopen','Circulo que abre'],['circleclose','Circulo que cierra'],
+           ['smoothleft','Suave izquierda'],['smoothright','Suave derecha'],['pixelize','Pixelado']]
+          .map(([v,t])=>`<option value="${v}"${(s.render.imageTransition||'fade')===v?' selected':''}>${t}</option>`).join('')}
+      </select></label>
+    <div class="grid-3">
+      <label class="field"><span>Careta de cabecera (opcional)</span><input type="text" data-render="careta" value="${esc(s.render.careta || '')}" placeholder="ruta al mp4, o vacio"></label>
+      <label class="field"><span>Careta de cierre (opcional)</span><input type="text" data-render="cierre" value="${esc(s.render.cierre || '')}" placeholder="ruta al mp4, o vacio"></label>
+      <label class="field"><span>Sonoridad objetivo (LUFS)</span><input type="number" step="1" min="-30" max="-6" data-render="loudnormI" value="${s.render.loudnormI || -14}"></label>
+    </div>
+    <span class="hint">Las caretas se pegan <b>al final del todo</b>, cuando el episodio ya esta montado con sus
+    rotulos y subtitulos: asi no hay que desplazar ningun tiempo. Se adaptan solas a la resolucion y a los fps,
+    y si no traen audio se les pone silencio. Son <b>opcionales</b>: en blanco, todo funciona como antes.</span>
     <label class="field"><span>Fuente de los rotulos</span><input type="text" data-render="titleFont" value="${esc(s.render.titleFont)}"></label>
     <label class="field"><span>Fuente de los subtitulos</span><input type="text" data-render="subtitleFont" value="${esc(s.render.subtitleFont)}"></label>`;
 

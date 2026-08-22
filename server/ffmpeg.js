@@ -477,7 +477,9 @@ async function renderShotVideo({ shot, duration, index, source, buildDir, settin
        medio de VMAF, que esta muy por encima del umbral en el que se nota. */
     const codec = require('./codecs').elegir(settings, intermediate);
     const out = path.join(buildDir, `seg_${String(index + 1).padStart(3, '0')}.mp4`);
-    const fade = r.transition === 'fade' ? Number(r.transitionDuration) || 0.45 : 0;
+    const fade = (r.transition === 'fade' || r.transition === 'white')
+        ? Number(r.transitionDuration) || 0.45
+        : 0;
     const fps = Number(r.fps) || 30;
     const frames = Math.max(2, Math.round(duration * fps));
 
@@ -558,7 +560,17 @@ async function renderShotVideo({ shot, duration, index, source, buildDir, settin
         let anterior = 'p0';
         for (let k = 1; k < N; k++) {
             const destino = k === N - 1 ? 'fitted' : `x${k}`;
-            partes.push(`[${anterior}][p${k}]xfade=transition=fade:duration=${F.toFixed(3)}:offset=${(k * paso).toFixed(3)}[${destino}]`);
+            /* El tipo de transicion es configurable. xfade trae mas de
+               cuarenta; aqui se dejan las que quedan bien con material fijo:
+               las de barrido rapido marean con fotos que ya llevan Ken Burns.
+               Si se pide una que no existe, se usa el fundido de siempre. */
+            const TRANSICIONES = new Set(['fade', 'fadeblack', 'fadewhite', 'dissolve',
+                'wipeleft', 'wiperight', 'wipeup', 'wipedown',
+                'slideleft', 'slideright', 'circleopen', 'circleclose',
+                'radial', 'smoothleft', 'smoothright', 'pixelize']);
+            const pedida = String(r.imageTransition || 'fade');
+            const tipo = TRANSICIONES.has(pedida) ? pedida : 'fade';
+            partes.push(`[${anterior}][p${k}]xfade=transition=${tipo}:duration=${F.toFixed(3)}:offset=${(k * paso).toFixed(3)}[${destino}]`);
             anterior = destino;
         }
         filtros = partes.join(';');
@@ -633,7 +645,14 @@ async function renderShotVideo({ shot, duration, index, source, buildDir, settin
     let cola = '[fitted]';
     let post = 'format=yuv420p';
     if (fade > 0 && duration > fade * 2.2) {
-        post = `fade=t=in:st=0:d=${fade.toFixed(2)},fade=t=out:st=${(duration - fade).toFixed(2)}:d=${fade.toFixed(2)},` + post;
+        /* A que color se funde. El blanco funciona en material luminoso y en
+           videos cortos; el negro es lo clasico de documental.
+           NO es un fundido encadenado entre planos: eso obligaria a solapar
+           los segmentos, y aqui la duracion de cada plano la manda la locucion.
+           Solaparlos desincronizaria el episodio entero. */
+        const color = r.transition === 'white' ? ':c=white' : '';
+        post = `fade=t=in:st=0:d=${fade.toFixed(2)}${color},`
+            + `fade=t=out:st=${(duration - fade).toFixed(2)}:d=${fade.toFixed(2)}${color},` + post;
     }
     const filterComplex = `${filtros};${cola}${post}[vout]`;
 
@@ -839,6 +858,83 @@ async function renderShotAudio({ voiceFile, duration, padStart, index, buildDir,
 
 /* ------------------------------------------------------------- concatenar -- */
 
+/**
+ * Adapta un clip de careta al lienzo del episodio.
+ *
+ * POR QUE NO SE PUEDE CONCATENAR TAL CUAL
+ * La careta la trae el usuario: puede venir a otra resolucion, a otros fps,
+ * con audio estereo o mono, o sin audio. `concat` exige que TODO coincida
+ * exactamente; si no, o falla o —peor— saca un video con la imagen partida a
+ * mitad. Asi que se normaliza a lo mismo que los segmentos del episodio.
+ *
+ * Si no tiene audio se le pone silencio: un tramo sin pista de audio en medio
+ * de un concat desincroniza todo lo que viene detras.
+ */
+async function normalizarCareta({ file, salida, formato, settings, onLog }) {
+    const r = settings.render;
+    const F = formato;
+    const fps = Number(r.fps) || 30;
+    const codec = require('./codecs').elegir(settings, true);
+
+    const dur = await probeDuration(file);
+    if (!(dur > 0.2)) {
+        throw new Error('La careta "' + path.basename(file) + '" no parece un video valido.');
+    }
+
+    /* La careta se encaja SIN recortar: es material acabado del usuario y
+       comerse los bordes le estropearia el diseno. Barras si hacen falta. */
+    const args = [
+        '-i', file,
+        /* Segunda entrada: silencio, por si el clip no trae audio. `-shortest`
+           mas abajo lo corta a la duracion del video. */
+        '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo',
+        '-filter_complex',
+        `[0:v]scale=${F.width}:${F.height}:force_original_aspect_ratio=decrease,`
+        + `pad=${F.width}:${F.height}:(ow-iw)/2:(oh-ih)/2:color=black,`
+        + `fps=${fps},setsar=1,format=yuv420p[v]`,
+        '-map', '[v]',
+        /* Si el clip trae audio se usa el suyo; si no, el silencio. El '?' hace
+           que no falle cuando 0:a no existe. */
+        '-map', '0:a?',
+        '-map', '1:a',
+        '-filter_complex', '[0:a?][1:a]amerge=inputs=2,aformat=sample_fmts=s16:sample_rates=48000:channel_layouts=stereo[a]',
+    ];
+
+    /* La mezcla de arriba solo vale si HAY audio en el clip. Se prueba primero
+       lo simple y se cae a lo otro: mas facil de seguir que detectar pistas. */
+    const simple = [
+        '-i', file,
+        '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo',
+        '-filter_complex',
+        `[0:v]scale=${F.width}:${F.height}:force_original_aspect_ratio=decrease,`
+        + `pad=${F.width}:${F.height}:(ow-iw)/2:(oh-ih)/2:color=black,`
+        + `fps=${fps},setsar=1,format=yuv420p[v]`,
+        '-map', '[v]', '-map', '0:a:0',
+        '-c:a', 'aac', '-b:a', '192k', '-ar', '48000', '-ac', '2',
+        ...codec.args, '-pix_fmt', 'yuv420p', '-shortest', salida,
+    ];
+    const mudo = [
+        '-i', file,
+        '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo',
+        '-filter_complex',
+        `[0:v]scale=${F.width}:${F.height}:force_original_aspect_ratio=decrease,`
+        + `pad=${F.width}:${F.height}:(ow-iw)/2:(oh-ih)/2:color=black,`
+        + `fps=${fps},setsar=1,format=yuv420p[v]`,
+        '-map', '[v]', '-map', '1:a',
+        '-c:a', 'aac', '-b:a', '192k', '-ar', '48000', '-ac', '2',
+        ...codec.args, '-pix_fmt', 'yuv420p', '-t', dur.toFixed(3), salida,
+    ];
+    void args;
+
+    try {
+        await ffmpeg(['-y'].concat(simple), { onLog });
+    } catch (err) {
+        if (onLog) { onLog('la careta no trae audio: se le pone silencio'); }
+        await ffmpeg(['-y'].concat(mudo), { onLog });
+    }
+    return { file: salida, duracion: await probeDuration(salida) };
+}
+
 async function concatFiles(files, outFile, buildDir, { audio = false, onLog } = {}) {
     const listName = audio ? 'concat_audio.txt' : 'concat_video.txt';
     const listPath = path.join(buildDir, listName);
@@ -1029,53 +1125,102 @@ function srtTime(seconds) {
 function buildTitlesAss(timeline, settings, formato) {
     const r = settings.render;
     const F = formato || FORMATOS.horizontal;
-    // El tamano de letra se escala con el alto del lienzo: en vertical, un
-    // cuerpo pensado para 1080p se veria diminuto.
-    const vertical = F.width < F.height;
-    // El cuerpo se calcula sobre el ANCHO, que es lo que limita cuanto texto
-    // cabe por linea, no sobre el alto.
-    const cuerpo = vertical ? 40 : Math.round(52 * (F.height / 1080));
-    // En vertical los rotulos suben: abajo van los controles de la app.
-    const margenV = vertical ? 260 : Math.round(80 * (F.height / 1080));
-    const margenH = vertical ? 60 : 90;
-    const head = [
-        '[Script Info]',
-        'ScriptType: v4.00+',
-        `PlayResX: ${F.width}`,
-        `PlayResY: ${F.height}`,
-        // WrapStyle 0 = ajuste automatico con lineas equilibradas. Con 2 (el
-        // valor que traia) libass NO parte las lineas y el rotulo se sale del
-        // encuadre en cuanto no cabe, que es lo que pasa en vertical.
-        'WrapStyle: 0',
-        'ScaledBorderAndShadow: yes',
-        '',
-        '[V4+ Styles]',
-        'Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding',
-        // Colores ASS = &HAABBGGRR. Oro: RGB D9B45B -> BGR 5BB4D9.
-        `Style: Rotulo,${fuenteRotulo(r.titleFont, true)},${cuerpo},&H005BB4D9,&H005BB4D9,&HC8000000,&H96000000,0,0,0,0,100,100,1.5,0,1,2,2,1,${margenH},${margenH},${margenV},1`,
-        '',
-        '[Events]',
-        'Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text',
-    ];
+    const rot = require('./rotulos');
 
-    const lines = [];
+    /* DISENO DEL ROTULO. Antes solo habia uno —dorado, con remate, abajo—
+       escrito a fuego: vale para un documental y desentona en todo lo demas.
+       Si el que se pide no existe se usa el de siempre, que es lo que habia. */
+    const d = rot.DISENOS[r.rotuloDiseno] || rot.DISENOS.documental;
+    const fuente = fuenteRotulo(d.fuente(r), d.conRemate);
+    const cabeza = rot.cabecera(F, [rot.estiloRotulo('Rotulo', d, F, r, fuente)]);
+
+    const lineas = [];
     for (const item of timeline) {
         if (!item.titles || !item.titles.length) {
             continue;
         }
-        const available = Math.max(1.5, item.duration - 0.6);
-        const slice = Math.min(5.5, available / item.titles.length);
+        const hueco = Math.max(1.5, item.duration - 0.6);
+        const trozo = Math.min(5.5, hueco / item.titles.length);
         item.titles.forEach((title, i) => {
-            const start = item.start + 0.4 + i * slice;
-            const end = Math.min(item.start + item.duration - 0.1, start + slice);
-            if (end <= start) {
-                return;
-            }
-            const text = String(title).replace(/\{/g, '(').replace(/\}/g, ')').replace(/\r?\n/g, ' ').trim();
-            lines.push(`Dialogue: 0,${assTime(start)},${assTime(end)},Rotulo,,0,0,0,,{\\fad(400,400)}${text}`);
+            const desde = item.start + 0.4 + i * trozo;
+            const hasta = Math.min(item.start + item.duration - 0.1, desde + trozo);
+            if (hasta <= desde) { return; }
+            lineas.push(`Dialogue: 0,${assTime(desde)},${assTime(hasta)},Rotulo,,0,0,0,,`
+                + `{\\${d.entrada}}${rot.limpio(title)}`);
         });
     }
-    return head.concat(lines).join('\n') + '\n';
+    return cabeza.concat(lineas).join('\n') + '\n';
+}
+
+/**
+ * SUBTITULOS CON RESALTE, en .ass.
+ *
+ * Un .srt no sabe resaltar: pinta la linea entera igual. En vertical —TikTok,
+ * Reels, Shorts— lo que funciona hoy es ver la palabra que se esta diciendo
+ * marcada, y eso da bastante mas retencion que un bloque de texto quieto.
+ *
+ * OJO CON LA SINCRONIA: aqui no hay alineamiento forzado, nadie ha escuchado
+ * el audio. El tiempo de cada palabra se ESTIMA por su longitud, con un extra
+ * en las que llevan puntuacion pegada porque ahi se respira. Cuadra bien en
+ * frases normales y se desvia con cifras y siglas, que se leen mas despacio de
+ * lo que su longitud sugiere. Para seguir la frase con la vista sobra; para
+ * doblaje no valdria.
+ */
+function buildSubtitulosAss(timeline, settings, formato) {
+    const r = settings.render;
+    const F = formato || FORMATOS.horizontal;
+    const rot = require('./rotulos');
+    const vertical = F.width < F.height;
+
+    const cuerpo = Math.max(16, Math.round(F.height * (vertical ? 0.036 : 0.030)));
+    const seguro = rot.margenSeguro(F, r);
+    const margenH = Math.round(F.width * 0.07);
+
+    const normal = rot.ass(r.subColor || 'FFFFFF');
+    const activo = rot.ass(r.subColorActivo || 'FFD84D');
+    const borde = rot.ass('000000');
+
+    const fuente = fuenteRotulo(r.subtitleFont, false);
+    const estilo = `Style: Sub,${fuente},${cuerpo},${normal},${normal},${borde},&H96000000,`
+        + `-1,0,0,0,100,100,0,0,1,${vertical ? 4 : 3},0,2,${margenH},${margenH},${seguro.abajo},1`;
+
+    /* Cuantas palabras caben a la vez. En vertical la linea es estrecha y el
+       cuerpo grande, asi que entran muchas menos. */
+    const porGrupo = Math.max(2, Number(r.subPalabras) || (vertical ? 4 : 8));
+
+    const lineas = [];
+    for (const item of timeline) {
+        const texto = rot.limpio((item.narration || []).join(' '));
+        if (!texto) { continue; }
+
+        /* El texto ocupa el audio del plano, no el plano entero: al principio
+           hay un silencio antes de que empiece a hablar. */
+        const desde = item.start + (Number(item.padStart) || 0);
+        const dura = Math.max(0.5, (Number(item.voiceDuration) || item.duration) - 0.05);
+
+        const palabras = rot.repartirPalabras(texto, desde, dura);
+        for (const grupo of rot.agrupar(palabras, porGrupo)) {
+            if (!grupo.length) { continue; }
+            const gDesde = grupo[0].inicio;
+            const gHasta = grupo[grupo.length - 1].fin;
+
+            /* Una linea de dialogo POR PALABRA ACTIVA: se repite el grupo
+               entero y solo cambia de color la que toca. Se probo con \k
+               (karaoke de libass) y el relleno progresivo queda mas vistoso
+               pero se lee peor: el ojo persigue el borde en movimiento en vez
+               de la palabra. */
+            grupo.forEach((p, i) => {
+                const trozos = grupo.map((q, j) => (j === i
+                    ? `{\\c${activo}}${q.palabra}{\\c${normal}}`
+                    : q.palabra));
+                lineas.push(`Dialogue: 0,${assTime(p.inicio)},${assTime(p.fin)},Sub,,0,0,0,,`
+                    + trozos.join(' '));
+            });
+            void gDesde; void gHasta;
+        }
+    }
+
+    return rot.cabecera(F, [estilo]).concat(lineas).join('\n') + '\n';
 }
 
 /**
@@ -1176,7 +1321,12 @@ async function muxFinal({ videoFile, audioFile, outFile, buildDir, settings, for
         const style = `FontName=${fuenteRotulo(r.subtitleFont, false)},FontSize=${cuerpo},PrimaryColour=&H00FFFFFF,`
             + `OutlineColour=&HC8000000,BorderStyle=1,Outline=3,Shadow=0,MarginV=${margen},`
             + `MarginL=60,MarginR=60`;
-        filters.push(`subtitles=${path.basename(burnSrt)}:force_style='${style}'`);
+        /* Un .ass trae su propio estilo dentro: pisarlo con force_style
+           borraria el resalte, los colores y los margenes de zona segura, que
+           es justo lo que se ha calculado al generarlo. */
+        filters.push(/\.ass$/i.test(burnSrt)
+            ? `subtitles=${path.basename(burnSrt)}`
+            : `subtitles=${path.basename(burnSrt)}:force_style='${style}'`);
     }
 
     const base = [
@@ -1484,10 +1634,12 @@ module.exports = {
     renderShotVideo,
     renderShotAudio,
     concatFiles,
+    normalizarCareta,
     concatAudio,
     miniaturaConTexto,
     mixAudio,
     buildTitlesAss,
+    buildSubtitulosAss,
     buildNarrationSrt,
     muxFinal,
     toMp3,

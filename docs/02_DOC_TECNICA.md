@@ -568,6 +568,67 @@ Se midió con `scripts/bench-kb.js`, salida 1080x1920:
 
 Bajarla al ancho de salida da un **31 % de velocidad y cuesta unos 8 puntos de VMAF**. Hacerlo grande y reducir después actúa de **supermuestreo** y sale más nítido, así que en el montaje bueno no compensa. En el borrador sí: ahí lo que se mira es el ritmo, no la nitidez.
 
+### `server/rotulos.js` — disenos y subtitulos con resalte
+
+Los rotulos salian siempre igual —dorado, con remate, abajo— escrito a fuego. Ahora hay seis disenos (`documental`, `noticias`, `minimal`, `impacto`, `manuscrito`, `tecnico`) que definen fuente, cuerpo, colores, borde, alineacion y efecto de entrada.
+
+> Los colores en ASS son `&HAABBGGRR`: van **al reves** que en HTML y con la transparencia delante, donde `00` es opaco. Es el error mas comun escribiendo `.ass` a mano, asi que hay una funcion `ass()` que convierte desde RGB normal.
+
+**Subtitulos con resalte.** Un `.srt` pinta la linea entera igual; en vertical lo que funciona es ver marcada la palabra que se esta diciendo. `buildSubtitulosAss()` genera un `.ass` con una linea de dialogo **por palabra activa**: se repite el grupo entero y solo cambia de color la que toca.
+
+> Se probo con `\k` (el karaoke de libass) y el relleno progresivo queda mas vistoso pero **se lee peor**: el ojo persigue el borde en movimiento en vez de la palabra.
+
+**La sincronia es aproximada, y hay que decirlo.** Aqui no hay alineamiento forzado: nadie ha escuchado el audio para saber en que milisegundo empieza cada palabra. El tiempo se reparte por longitud, con un extra en las palabras que llevan puntuacion pegada porque ahi se respira. Cuadra en frases normales y se desvia con cifras y siglas, que se leen mas despacio de lo que su longitud sugiere. Para seguir la frase con la vista sobra; para doblaje no valdria.
+
+El `.srt` plano **sigue saliendo aparte**: es el que se sube a YouTube como pista.
+
+### Zona segura
+
+Las apps tapan parte del video con su interfaz: en vertical, TikTok se come alrededor del 20 % de abajo y YouTube el 10 % de arriba. Los margenes de rotulos y subtitulos salen de `ZONA_SEGURA` y **se aplican segun donde este anclado el texto**: si el rotulo va arriba manda el margen de arriba.
+
+### Caretas
+
+`render.careta` y `render.cierre`, **opcionales**. Se pegan **al final del todo**, cuando el episodio ya esta montado con sus rotulos y subtitulos quemados.
+
+> Meterlas antes obligaria a desplazar TODOS los tiempos del `.ass`, del `.srt` y de los capitulos, que es exactamente donde se rompe la sincronia. Pegadas al final, el episodio se monta igual que sin ellas.
+
+`normalizarCareta()` las adapta al lienzo: **encaja sin recortar** —es material acabado del usuario y comerse los bordes le estropearia el diseno—, iguala fps, y **si no traen audio les pone silencio**, porque un tramo sin pista de audio en medio de un concat desincroniza todo lo que viene detras.
+
+Los capitulos se desplazan lo que dure la cabecera, o apuntarian a un sitio equivocado.
+
+### Transiciones
+
+Entre las **imagenes de un mismo plano** se puede elegir cualquiera de las de `xfade`: fundido, disolucion, barridos, circulos, pixelado.
+
+Entre **planos** solo hay fundido (a negro o a blanco) y corte seco. **No hay encadenado real entre planos, y no es un olvido**: obligaria a solapar los segmentos, y aqui la duracion de cada plano la manda la locucion. Solaparlos desincronizaria el episodio entero.
+
+### `server/buscar.js` — buscar y reemplazar
+
+Busca en narracion, rotulos, prompts, camara y notas. Sin `regex`, lo tecleado se toma **literal**: quien busca "1.2" espera "1.2" y no "132", que es lo que pasaria dejando el punto suelto.
+
+El reemplazo **siempre se simula primero** y avisa aparte de los planos cuya voz ya esta generada: cambiar el texto **no cambia el audio**, y ese plano seguiria sonando como antes. Es el fallo mas facil de cometer aqui, asi que va en la respuesta y no en una nota al pie.
+
+### `server/costes.js` — cuanto va a costar
+
+Ya habia control de gasto y tope diario, pero uno se entera **despues**. Esto lo dice antes.
+
+> Los precios **cambian** y dependen del plan contratado. Los de aqui son ordenes de magnitud publicos, redondeados **hacia arriba** a proposito: mas vale que asuste de mas y luego salga barato. No son una factura: sirven para decidir si merece la pena. Lo que de verdad gastas lo dice la consola de cada proveedor.
+
+### Plantillas
+
+Guardan `providers`, `models`, `style`, `voice`, `render`, `freepik` y `localMedia`. **No guardan claves de API ni `sourceDir`**: eso es de la maquina, no de la serie, y meterlo haria que una plantilla compartida apuntara a carpetas que no existen en el otro ordenador. Se aplican **sobre** lo que hay, no sustituyendo, para que una plantilla antigua no borre ajustes nuevos.
+
+### `scripts/comprobar-ui.js`
+
+`node --check` solo dice que un fichero **parsea**. Un `getElementById` sobre un id que no existe parsea perfectamente y luego tumba el resto del arranque de la interfaz: la pantalla se queda a medias y el error se queda en una consola que nadie abre.
+
+Este script carga la pagina de verdad en Electron, recorre **las ocho pestanas**, escucha la consola y los errores no capturados, y comprueba que existan los elementos y funciones esperados. Se planta con codigo 1 si algo falla.
+
+```bash
+PORT=4399 NO_OPEN=1 node server/index.js      # consola 1
+env -u ELECTRON_RUN_AS_NODE npm run comprobar-ui   # consola 2
+```
+
 ### Pruebas del motor de montaje
 
 `node test-montaje.js` (27 comprobaciones, no gasta API: el material lo fabrica ffmpeg). Vigila, por orden de importancia, que **la duración del segmento sale exacta** —todo el programa se apoya en que el plano dura lo que dura la locución—, que ninguna combinación se cuelga, y que los tres encajes y los dos tipos de fuente producen un MP4 válido. Con `--bench` mide además el encaje `blur`.

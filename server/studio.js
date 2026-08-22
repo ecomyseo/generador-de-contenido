@@ -1262,6 +1262,17 @@ async function renderUnFormato({ epN, episode, settings, formato, ctx, options, 
     const srtPath = subtitulos[0].file;
     const srt = subtitulos[0].content;
 
+    /* SUBTITULOS CON RESALTE. El .srt sigue saliendo siempre —es el que se
+       sube a YouTube como pista aparte— pero para QUEMARLOS en el video se
+       usa un .ass, que es el unico formato que sabe marcar la palabra que se
+       esta diciendo. Solo se genera si se van a quemar: si no, sobra. */
+    let assSubs = null;
+    if ((options.burnSubtitles ?? settings.render.burnSubtitles)
+        && settings.render.subResalte !== false) {
+        assSubs = path.join(buildDir, 'subs_resalte.ass');
+        fs.writeFileSync(assSubs, ff.buildSubtitulosAss(timeline, settings, formato), 'utf8');
+    }
+
     /* 6. Mux final */
     paso(88, 'Codificando el episodio final...');
     const slug = `EP${String(epN).padStart(2, '0')}_${(episode.title || '').normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^A-Za-z0-9]+/g, '_').replace(/^_|_$/g, '')}`;
@@ -1269,7 +1280,10 @@ async function renderUnFormato({ epN, episode, settings, formato, ctx, options, 
     const finalInBuild = path.join(buildDir, finalName);
 
     const burnAss = (options.burnTitles ?? settings.render.burnTitles) ? assPath : null;
-    const burnSrt = (options.burnSubtitles ?? settings.render.burnSubtitles) ? srtPath : null;
+    /* Si hay .ass con resalte manda ese; si no, el .srt de siempre. */
+    const burnSrt = (options.burnSubtitles ?? settings.render.burnSubtitles)
+        ? (assSubs || srtPath)
+        : null;
 
     /* Marca de agua: la del episodio manda sobre la del proyecto, para poder
        poner un patrocinador distinto en un episodio suelto. Se copia al
@@ -1309,9 +1323,60 @@ async function renderUnFormato({ epN, episode, settings, formato, ctx, options, 
         duracion: total,
     });
 
+    /* 6b. CARETAS — cabecera y cierre, si las hay.
+       Se pegan AL FINAL DEL TODO, cuando el episodio ya esta montado y con sus
+       rotulos y subtitulos quemados. Meterlas antes obligaria a desplazar
+       TODOS los tiempos del .ass, del .srt y de los capitulos, que es
+       exactamente donde se rompe la sincronia.
+
+       Son OPCIONALES: sin ellas, todo funciona como antes. */
+    let conCaretas = finalInBuild;
+    const caretas = [];
+    for (const [cual, rel] of [['cabecera', settings.render.careta], ['cierre', settings.render.cierre]]) {
+        if (!rel) { continue; }
+        const abs = project.abs(rel);
+        if (!fs.existsSync(abs)) {
+            ctx.log(`AVISO: la ${cual} configurada ya no existe (${rel}), se monta sin ella.`);
+            continue;
+        }
+        try {
+            paso(96, `Preparando la ${cual}...`);
+            const norm = path.join(buildDir, `careta_${cual}.mp4`);
+            const r = await ff.normalizarCareta({ file: abs, salida: norm, formato, settings, onLog: ctx.log });
+            caretas.push({ cual, file: r.file, duracion: r.duracion });
+            ctx.log(`  ${cual}: ${r.duracion.toFixed(1)} s`);
+        } catch (err) {
+            /* Una careta que no se puede preparar NO puede tirar el episodio
+               entero abajo despues de todo lo que ha costado montarlo. */
+            ctx.log(`AVISO: no he podido preparar la ${cual} (${err.message}). Se monta sin ella.`);
+        }
+    }
+
+    if (caretas.length) {
+        const orden = [];
+        const cab = caretas.find((c) => c.cual === 'cabecera');
+        const cie = caretas.find((c) => c.cual === 'cierre');
+        if (cab) { orden.push(cab.file); }
+        orden.push(finalInBuild);
+        if (cie) { orden.push(cie.file); }
+
+        const conCar = path.join(buildDir, 'con_caretas.mp4');
+        paso(97, 'Pegando cabecera y cierre...');
+        await ff.concatFiles(orden, conCar, buildDir, { onLog: ctx.log });
+        conCaretas = conCar;
+
+        const extra = caretas.reduce((a, c) => a + c.duracion, 0);
+        ctx.log(`Caretas anadidas: ${extra.toFixed(1)} s mas de video.`);
+        /* Y los capitulos se desplazan lo que dure la cabecera, o apuntarian
+           todos a un sitio distinto del que dicen. */
+        if (cab) {
+            episode.desplazoCapitulos = cab.duracion;
+        }
+    }
+
     /* 7. Entrega */
     const finalOut = path.join(outDir, finalName);
-    fs.copyFileSync(finalInBuild, finalOut);
+    fs.copyFileSync(conCaretas, finalOut);
     // Un .srt por idioma. El sufijo del codigo es el que YouTube usa para
     // asignar la pista al subirlo.
     for (const sub of subtitulos) {
@@ -1319,7 +1384,8 @@ async function renderUnFormato({ epN, episode, settings, formato, ctx, options, 
         fs.writeFileSync(path.join(outDir, nombre), sub.content, 'utf8');
     }
     fs.writeFileSync(path.join(outDir, slug + '_rotulos.ass'), fs.readFileSync(assPath, 'utf8'), 'utf8');
-    fs.writeFileSync(path.join(outDir, slug + '_capitulos.txt'), buildChapters(timeline), 'utf8');
+    fs.writeFileSync(path.join(outDir, slug + '_capitulos.txt'),
+        buildChapters(timeline, episode.desplazoCapitulos || 0), 'utf8');
 
     episode.renderedDuration = total;
 
@@ -1350,13 +1416,16 @@ async function renderUnFormato({ epN, episode, settings, formato, ctx, options, 
 /**
  * Capitulos de YouTube a partir de las secciones del guion.
  */
-function buildChapters(timeline) {
+function buildChapters(timeline, desplazo) {
     const lines = [];
     let lastSection = null;
+    /* Si hay cabecera, todo el episodio empieza mas tarde y los capitulos
+       tienen que moverse con el, o apuntarian a un sitio equivocado. */
+    const d = Number(desplazo) || 0;
     for (const item of timeline) {
         const section = (item.section || '').split('—')[0].trim();
         if (section && section !== lastSection) {
-            lines.push(`${hms(item.start)} ${section}`);
+            lines.push(`${hms(item.start + d)} ${section}`);
             lastSection = section;
         }
     }

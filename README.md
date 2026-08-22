@@ -286,6 +286,24 @@ Se apaga en **Ajustes → Estilo → Movimiento de labios** si prefieres el comp
 
 ---
 
+## Subtítulos con la palabra resaltada
+
+Lo que funciona en vertical: se ve marcada la palabra que se está diciendo, y eso retiene bastante mejor que un bloque de texto quieto. El `.srt` normal sigue saliendo aparte para subirlo a YouTube.
+
+> La sincronía es **aproximada**: se calcula por la longitud de cada palabra, no escuchando el audio. Para seguir la frase con la vista va de sobra; para doblaje no valdría.
+
+Y los **rótulos tienen seis diseños** —documental, noticias, minimal, impacto, manuscrito, técnico—, cada uno con su fuente, color, tamaño y posición.
+
+## Careta, cierre y zona segura
+
+Pones un MP4 delante y otro detrás, y se adaptan solos a la resolución y los fotogramas del episodio. **Opcionales.**
+
+Y los rótulos se apartan de donde las apps ponen su interfaz: en vertical, TikTok se come alrededor del 20 % de abajo y YouTube el 10 % de arriba.
+
+## Buscar y reemplazar
+
+**Ctrl+F.** Por toda la narración, los rótulos, los prompts y las notas. El reemplazo se prueba antes de aplicarse y **avisa de los planos que ya tienen la voz grabada**: cambiar el texto no cambia el audio, y esos hay que volver a locutarlos.
+
 ## El sonido sale al nivel de YouTube
 
 Sin tocar nada. Las plataformas **normalizan todo** lo que subes a unos -14 LUFS: si tu episodio va mas bajo, te lo suben y con el sube el ruido de fondo; si va mas alto, te lo bajan y pierde pegada. Ahora sale ya en su sitio, que suena mejor que dejar que lo hagan ellos.
@@ -396,6 +414,9 @@ server/
   revision.js    si el episodio está listo, antes de gastar horas
   cachemontaje.js no rehacer los planos que no han cambiado
   estimar.js     cuánto va a tardar, medido de tus montajes anteriores
+  rotulos.js     diseños de rótulo y subtítulos con resalte
+  buscar.js      buscar y reemplazar por todo el episodio
+  costes.js      cuánto va a costar, antes de darle al botón
   parser.js      markdown con marcadores → episodios y planos
   project.js     estado en disco, multi-proyecto, gestión de material
   studio.js      operaciones de producción y orquestación del montaje
@@ -416,7 +437,9 @@ Tres dependencias: `express`, `ffmpeg-static`, `ffprobe-static`. Nada más.
 ```bash
 npm run doctor            # entorno, claves y parseo de guiones
 node test-labios.js       # 62 comprobaciones: sincronía labial por proveedor y alta de Grok
-node test-montaje.js      # 117 comprobaciones: duración exacta, encajes, cámara, varias imágenes,
+node test-montaje.js      # 117 comprobaciones
+node test-buscar.js       # 19 de buscar/reemplazar y estimación de coste
+npm run comprobar-ui      # carga la interfaz en Electron y busca errores: duración exacta, encajes, cámara, varias imágenes,
                           #   codificadores y revisión previa
 node scripts/bench-codec.js tu-video.mp4   # qué codificador conviene en TU máquina
 node test-render.js 1     # monta un episodio con material sintético, sin gastar API
