@@ -331,7 +331,7 @@ function duracion(modelo, segundos, porDefecto) {
 /** El modelo mas barato de un proveedor, o null si no tenemos ninguno suyo. */
 function masBarato(proveedor) {
     const lista = deProveedor(proveedor);
-    return lista.length ? lista[0] : null;
+    return lista.length ? enriquecer(lista[0]) : null;
 }
 
 /** El mas barato de TODO el catalogo, opcionalmente solo entre unos proveedores. */
@@ -341,19 +341,33 @@ function masBaratoDeTodos(proveedores) {
         : null;
     const lista = CATALOGO.filter((m) => !set || set.has(m.proveedor))
         .slice().sort((a, b) => precioMinimo(a) - precioMinimo(b));
-    return lista.length ? lista[0] : null;
+    return lista.length ? enriquecer(lista[0]) : null;
+}
+
+/**
+ * Una entrada del catalogo con lo calculado ya puesto.
+ *
+ * Todo lo que sale de este modulo hacia la pantalla pasa por aqui. Antes
+ * `masBarato()` devolvia la entrada CRUDA, sin `precioMinimo`, y la pantalla
+ * de ajustes escribia "El mas barato es H3 Max Turbo (fal, undefined/s)".
+ */
+function enriquecer(m) {
+    if (!m) {
+        return null;
+    }
+    return Object.assign({}, m, {
+        precioMinimo: precioMinimo(m),
+        resolucionBarata: Object.keys(m.precio).sort((a, b) => m.precio[a] - m.precio[b])[0],
+    });
 }
 
 /** El catalogo tal cual, para la pantalla de ajustes. */
 function listar() {
-    return CATALOGO.map((m) => Object.assign({}, m, {
-        precioMinimo: precioMinimo(m),
-        resolucionBarata: Object.keys(m.precio).sort((a, b) => m.precio[a] - m.precio[b])[0],
-    }));
+    return CATALOGO.map(enriquecer);
 }
 
 module.exports = {
     CATALOGO, CAMPO_MODELO, CAMPO_RESOLUCION, PRECIO_DESCONOCIDO,
-    ficha, deProveedor, precioSegundo, precioMinimo, configurado, coste, duracion,
+    ficha, deProveedor, precioSegundo, precioMinimo, configurado, coste, duracion, enriquecer,
     masBarato, masBaratoDeTodos, listar,
 };

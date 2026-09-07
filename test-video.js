@@ -75,6 +75,20 @@ console.log('\n=== CATALOGO DE MODELOS DE VIDEO ===\n');
     comprobar('Lite es el Veo mas barato del catalogo', vm.masBarato('gemini').id === 'veo-3.1-lite-generate-preview');
     comprobar('Veo Lite 720p cuesta 8 veces menos que Veo estandar',
         vm.precioSegundo('gemini', 'veo-3.1-generate-preview', '720p') / vm.precioSegundo('gemini', 'veo-3.1-lite-generate-preview', '720p') >= 8);
+
+    /* Todo lo que sale hacia la pantalla lleva el precio ya calculado. La
+       primera version devolvia la entrada cruda y Ajustes escribia
+       "El mas barato es H3 Max Turbo (fal, undefined/s)". */
+    for (const [etiqueta, m] of [['masBaratoDeTodos', vm.masBaratoDeTodos()], ['masBarato(gemini)', vm.masBarato('gemini')], ['masBarato(fal)', vm.masBarato('fal')]]) {
+        comprobar(`${etiqueta} trae precioMinimo calculado`, typeof m.precioMinimo === 'number' && m.precioMinimo > 0, JSON.stringify(m && m.precioMinimo));
+        comprobar(`${etiqueta} trae resolucionBarata`, typeof m.resolucionBarata === 'string' && m.resolucionBarata.length > 0);
+        comprobar(`${etiqueta} trae nombre e id`, Boolean(m.id && m.nombre));
+    }
+    comprobar('listar() devuelve el catalogo entero enriquecido',
+        vm.listar().length === vm.CATALOGO.length && vm.listar().every((m) => typeof m.precioMinimo === 'number'));
+    comprobar('masBarato de un proveedor que no sirve video es null', vm.masBarato('elevenlabs') === null);
+    comprobar('masBaratoDeTodos acotado a un proveedor respeta el filtro',
+        vm.masBaratoDeTodos(['gemini']).proveedor === 'gemini');
 }
 
 /* 3. Precios. ---------------------------------------------------------------- */
