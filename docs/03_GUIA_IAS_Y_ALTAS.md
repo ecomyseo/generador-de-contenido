@@ -40,12 +40,14 @@ Hay cuota gratis con límites de peticiones por minuto, suficiente para probar e
 
 ### Orden de magnitud
 - Imagen: **céntimos por imagen**. Un episodio de 8 planos × 3 variantes ≈ 24 imágenes: calderilla.
-- Veo: **varios euros por cada clip de 8 segundos**. Aquí es donde se va el presupuesto — ver §7.
+- Vídeo: **de 0,32 € a 3,20 € por clip de 8 segundos**, según el modelo. Aquí se va el presupuesto — ver §7.
 
 ### Modelos
 - **Texto:** `gemini-flash-latest` *(por defecto)* · `gemini-3-flash-preview` · `gemini-3-pro-preview` · `gemini-flash-lite-latest`
 - **Imagen:** `gemini-3-pro-image` *(por defecto, mejor calidad)* · `gemini-3.1-flash-image` *(más barato)* · `gemini-2.5-flash-image`
-- **Vídeo:** `veo-3.1-generate-preview` · `veo-3.1-fast-generate-preview` · `veo-3.1-lite-generate-preview`
+- **Vídeo:** `auto` *(por defecto: pregunta a Google y coge el Veo más barato que tenga tu clave)* · `veo-3.1-lite-generate-preview` *(0,05 €/s)* · `veo-3.1-fast-generate-preview` *(0,10 €/s)* · `veo-3.1-generate-preview` *(0,40 €/s)*
+- **Resolución de vídeo:** `720p` *(por defecto, la barata)* · `1080p` · `4k` *(no existe en Lite)*
+- **Audio de los clips:** `no` *(por defecto)*. Veo genera banda sonora, pero el montaje la descarta porque el clip se repite en bucle para cubrir la locución. Pedirlo mudo evita además el rechazo más frecuente del filtro de Google: «we encountered an issue with the audio for your prompt».
 - **Voz:** `gemini-2.5-flash-preview-tts` · `gemini-2.5-pro-preview-tts`
 
 Todos son **campos de texto** en Ajustes → Modelos, porque Google los renombra con frecuencia. Si recibes «modelo no encontrado», consulta el nombre vigente en <https://ai.google.dev/gemini-api/docs/models> y pégalo ahí. No hace falta tocar código.
@@ -185,7 +187,9 @@ Dos pasarelas que dan acceso a decenas de modelos con una sola clave. Útiles cu
 ### fal.ai
 1. <https://fal.ai> → *Sign up* → <https://fal.ai/dashboard/keys> → *Add key*.
 2. Se paga por uso con saldo prepago. Es **rápido y barato**.
-3. Modelos que ya vienen configurados: `fal-ai/flux-pro/v1.1-ultra` (imagen), `fal-ai/kling-video/v2/master/image-to-video` (vídeo), `fal-ai/stable-audio` (música).
+3. Modelos que ya vienen configurados: `fal-ai/flux-pro/v1.1-ultra` (imagen), **`minimax/h3-max-turbo/image-to-video`** (vídeo) y `fal-ai/stable-audio` (música).
+4. Vídeo, de más barato a más caro: `minimax/h3-max-turbo/image-to-video` (0,04 €/s a 768P, clips de 5 a 15 s, listos en segundos) · `fal-ai/ltx-2.3/image-to-video/fast` (0,04 €/s a 1080p, hasta 20 s) · `minimax/h3-max/image-to-video` (0,08 €/s) · `fal-ai/kling-video/v3/standard/image-to-video` (0,084 €/s, mudo) · `fal-ai/veo3.1/image-to-video` (0,40 €/s).
+5. Las peticiones de vídeo van por **cola** (`queue.fal.run`), no por llamada síncrona: da igual lo que tarde el modelo, la conexión no se queda colgada y no se paga dos veces por un reintento.
 
 ### Replicate
 1. <https://replicate.com> → *Sign up* → <https://replicate.com/account/api-tokens>.
@@ -194,7 +198,7 @@ Dos pasarelas que dan acceso a decenas de modelos con una sola clave. Útiles cu
 
 En Ajustes → Modelos puedes cambiar cualquiera por otro del catálogo (`owner/nombre`). El código no asume nada del modelo concreto.
 
-**Flux** es la mejor alternativa a Imagen 4 para el look fotorrealista cinematográfico de esta serie. **Kling** es la mejor alternativa a Veo en calidad-precio para animar imágenes fijas.
+**Flux** es la mejor alternativa a Imagen 4 para el look fotorrealista cinematográfico de esta serie. Para animar imágenes fijas, **MiniMax H3 Max Turbo** es hoy la mejor relación calidad-precio: cuesta la séptima parte que el Kling que venía antes de fábrica y devuelve el clip en segundos en vez de en minutos.
 
 ---
 
@@ -208,16 +212,74 @@ Un episodio son ~8 planos y ~2.000 palabras de narración.
 | Voz en off | ~11.000 caracteres | incluido en el plan mensual |
 | Música | 1 pista | céntimos |
 | Prompts y metadatos (Claude) | ~15 llamadas | céntimos |
-| **Vídeo animado (8 clips)** | 8 × 8 s | **decenas de euros** |
+| **Vídeo animado (8 clips de 8 s)** | 64 s | **de 2,56 € a 25,60 €, según el modelo** |
 
-> **El vídeo cuesta más que todo lo demás junto, por un factor enorme.**
+> **El vídeo cuesta más que todo lo demás junto.** Y entre el modelo más caro y el
+> más barato hay **diez veces**, por animar exactamente la misma imagen.
 
-### La estrategia que recomiendo
+### 7.1 El modelo importa más que el proveedor
 
-1. **Monta el episodio entero solo con imágenes.** El Ken Burns del programa lee la indicación de cámara del guion y hace el movimiento que pedía el doc 04. Para un documental histórico es un acabado perfectamente profesional — así se han hecho toda la vida.
-2. **Míralo entero.** Localiza los 2 o 3 planos que piden movimiento real: el gancho, el clímax del episodio, el plano final.
-3. **Anima solo esos.** Pasas de decenas de euros por episodio a unos pocos, y el resultado percibido apenas cambia.
-4. Deja el vídeo generativo para el **tráiler** de 60–90 s, que es donde de verdad importa.
+Esta es la tabla que usa el programa para estimar (`server/videomodelos.js`). Los
+precios son **por segundo de vídeo**, públicos en septiembre de 2026, tomados como
+1 $ = 1 € y redondeados hacia arriba.
+
+| Modelo | Proveedor | €/s | Un clip de 8 s | Audio propio |
+|---|---|---|---|---|
+| **MiniMax H3 Max Turbo** `768P` | fal.ai | **0,040** | **0,32 €** | sí |
+| Veo 3.1 **Lite** `720p` | Gemini | **0,050** | **0,40 €** | sí |
+| MiniMax H3 Max `768P` | fal.ai | 0,080 | 0,64 € | sí |
+| Veo 3.1 Lite `1080p` | Gemini | 0,080 | 0,64 € | sí |
+| Kling 3.0 Standard | fal.ai | 0,084 | 0,67 € | no |
+| LTX 2.3 Fast `1080p` | fal.ai | 0,040 | 0,32 € | sí |
+| Veo 3.1 Fast `720p` | Gemini | 0,100 | 0,80 € | sí |
+| Grok Imagine 1.5 `720p` | xAI | 0,100 | 0,80 € | sí |
+| Kling 3.0 Pro | fal.ai | 0,112 | 0,90 € | no |
+| Kling 2.1 Master | Freepik | 0,250 | 2,00 € | no |
+| Kling 2 Master | fal.ai | 0,280 | 2,24 € | no |
+| **Veo 3.1 estándar** `720p/1080p` | Gemini | **0,400** | **3,20 €** | sí |
+| Veo 3.1 estándar `4K` | Gemini | 0,600 | 4,80 € | sí |
+
+**Lo que cambió en la versión 0.6.0.** Hasta la 0.5.0 el programa venía de fábrica
+con `veo-3.1-generate-preview` y `fal-ai/kling-video/v2/master/image-to-video`: los
+dos de la parte cara de la tabla. Ahora viene con **Veo 3.1 Lite** y **MiniMax H3
+Max Turbo**, y el mismo episodio de 8 clips pasa de **25,60 €** a **2,56 €**.
+
+Si tenías una de esas dos opciones de fábrica guardadas, el programa **te las
+cambia solo** al arrancar y lo dice por consola. Si habías elegido tú otro modelo,
+no se toca nada.
+
+### 7.2 «auto»: que Google elija el barato
+
+El campo *Gemini · vídeo* admite el valor **`auto`**, que es el de fábrica. Con él,
+el programa pregunta a la API de Google **qué modelos Veo puede usar tu clave** y se
+queda con el más barato de los que existan, en este orden: Lite → Fast → estándar.
+Cuando Google saque un Veo nuevo, aparecerá solo, sin actualizar el programa.
+
+En Ajustes verás, debajo del selector de proveedor, a qué resuelve `auto` en tu
+cuenta y **lo que va a costar un clip de 8 segundos** con lo que tienes puesto.
+
+### 7.3 Resolución y audio
+
+- **La resolución multiplica.** Veo 3.1 Lite cuesta 0,05 €/s a 720p y 0,08 €/s a
+  1080p; el estándar sube a 0,60 €/s en 4K. Para un vídeo de YouTube que se ve en
+  un móvil, **720p en el clip animado no se distingue**: el montaje final se
+  entrega igual en 1080p.
+- **El audio del clip se tira.** El plano dura lo que dura la locución y el clip se
+  repite en bucle para llegar, así que su banda sonora sonaría cortada: el montaje
+  la descarta a propósito. Por eso el programa pide los clips **mudos** cuando el
+  modelo lo permite. En Veo tiene además una segunda ventaja: es el audio lo que
+  más veces dispara el filtro de contenido de Google.
+
+### 7.4 La estrategia que recomiendo
+
+1. **Monta el episodio entero solo con imágenes.** El Ken Burns del programa lee la
+   indicación de cámara del guion y hace el movimiento que pedía el doc 04. Para un
+   documental histórico es un acabado perfectamente profesional.
+2. **Míralo entero.** Localiza los 2 o 3 planos que piden movimiento real: el
+   gancho, el clímax, el plano final.
+3. **Anima solo esos**, y con el modelo barato. Con H3 Max Turbo, tres clips cuestan
+   menos de un euro.
+4. Reserva Veo 3.1 estándar para el **plano estrella** o para el tráiler.
 
 ---
 

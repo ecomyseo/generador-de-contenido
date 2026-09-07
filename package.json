@@ -1,6 +1,6 @@
 {
   "name": "generador-de-contenido",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Genera guiones con IA desde un libro, un tema o tu propio codigo; crea imagenes, voz, musica y video; y monta el episodio final con ffmpeg.",
   "author": "Ecom Experts <ecomyseo@gmail.com>",
   "license": "AFL-3.0",
@@ -16,7 +16,7 @@
     "build-mac": "electron-builder --mac && node scripts/verificar-build.js",
     "build-linux": "electron-builder --linux && node scripts/verificar-build.js",
     "build-all": "electron-builder --win --mac --linux",
-    "test": "node test-labios.js && node test-montaje.js && node test-buscar.js",
+    "test": "node test-labios.js && node test-montaje.js && node test-buscar.js && node test-video.js",
     "verificar-build": "node scripts/verificar-build.js",
     "comprobar-ui": "node scripts/comprobar-ui.js"
   },

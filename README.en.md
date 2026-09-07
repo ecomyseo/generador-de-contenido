@@ -331,7 +331,7 @@ The three multiply. **Settings → Assembly** tells you what it found on your ma
 | **Scripts and prompts** | Claude · Gemini · OpenAI · Grok | Claude |
 | **Images** | Gemini · **Grok Imagine** · Freepik (Mystic) · fal.ai (Flux) · Replicate · OpenAI | Gemini |
 | **Upscale / relight / style** | **Magnific** (Freepik) | Magnific |
-| **Video** | Gemini (Veo) · **Grok Imagine** · fal.ai (Kling) · Replicate · Freepik | budget-dependent |
+| **Video** | Gemini (**Veo 3.1** Lite/Fast/standard) · fal.ai (**MiniMax H3**, LTX, Kling, Veo) · **Grok Imagine** · Replicate · Freepik | Veo 3.1 Lite or MiniMax H3 Max Turbo |
 | **Voice and cloning** | **ElevenLabs** · OpenAI TTS · Gemini TTS | ElevenLabs |
 | **Music** | ElevenLabs Music · Replicate · fal.ai | ElevenLabs |
 

@@ -131,7 +131,15 @@ const DEFAULT_SETTINGS = {
     /* Modelos: campo libre. Si esta vacio se usa el valor por defecto del proveedor. */
     models: {
         geminiImage: 'gemini-3-pro-image',
-        geminiVideo: 'veo-3.1-generate-preview',
+        /* Video: el modelo BARATO por defecto. "auto" pregunta a la API de
+           Google que Veo hay y coge el mas barato (Lite > Fast > estandar).
+           Ver videomodelos.js para precios y por que importa tanto. */
+        geminiVideo: 'auto',
+        geminiVideoResolution: '720p',  // 720p (barato), 1080p, 4k (solo Fast y estandar)
+        /* "no" = el clip se genera MUDO. El montaje descarta el audio de los
+           clips de todas formas, y es lo que mas veces dispara el filtro de
+           contenido de Google ("issue with the audio for your prompt"). */
+        geminiVideoAudio: 'no',
         geminiText: 'gemini-flash-latest',
         geminiTts: 'gemini-2.5-flash-preview-tts',
         openaiImage: 'gpt-image-1',
@@ -148,7 +156,10 @@ const DEFAULT_SETTINGS = {
         replicateVideo: 'kwaivgi/kling-v2.1',
         replicateMusic: 'meta/musicgen',
         falImage: 'fal-ai/flux-pro/v1.1-ultra',
-        falVideo: 'fal-ai/kling-video/v2/master/image-to-video',
+        /* MiniMax H3 Max Turbo: 0,04 €/s a 768P, clips de 5 a 15 s y listos en
+           segundos. Kling 2 Master, el anterior, costaba siete veces mas. */
+        falVideo: 'minimax/h3-max-turbo/image-to-video',
+        falVideoResolution: '768P',      // 480P / 768P (H3) · 1080p / 1440p / 2160p (LTX)
         falMusic: 'fal-ai/stable-audio',
         freepikImage: 'v1/ai/mystic',
         freepikVideo: 'v1/ai/image-to-video/kling-v2-1-master',
@@ -344,6 +355,14 @@ const DEAD_MODELS = {
     'imagen-3.0-generate-002': 'gemini-3-pro-image',
 };
 
+/* Modelos de video que venian DE FABRICA en versiones anteriores y que son
+   los caros. Solo se cambian si el usuario tiene exactamente ese valor, es
+   decir, si nunca lo toco: lo que haya elegido a mano se respeta. */
+const VIDEO_CARO_DE_FABRICA = {
+    geminiVideo: { de: 'veo-3.1-generate-preview', a: 'auto' },
+    falVideo: { de: 'fal-ai/kling-video/v2/master/image-to-video', a: 'minimax/h3-max-turbo/image-to-video' },
+};
+
 function migrate(current) {
     let changed = false;
     const replacement = DEAD_MODELS[current.models.geminiImage];
@@ -351,6 +370,13 @@ function migrate(current) {
         console.warn(`[config] "${current.models.geminiImage}" ya no se sirve; se cambia a "${replacement}".`);
         current.models.geminiImage = replacement;
         changed = true;
+    }
+    for (const [campo, cambio] of Object.entries(VIDEO_CARO_DE_FABRICA)) {
+        if (current.models[campo] === cambio.de) {
+            console.warn(`[config] video: "${cambio.de}" era el modelo de fabrica y es de los caros; se cambia a "${cambio.a}". Puedes volver a ponerlo en Ajustes > Modelos.`);
+            current.models[campo] = cambio.a;
+            changed = true;
+        }
     }
     if (changed) {
         try {

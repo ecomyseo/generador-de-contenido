@@ -1888,6 +1888,42 @@ router.get('/episode/:n/creditos', wrap(async (req) => {
     };
 }));
 
+/* ------------------------------------------------- modelos de video -- */
+
+/**
+ * El catalogo de modelos de video con su precio por segundo, lo que cuesta un
+ * clip con lo que hay elegido ahora, y —si hay clave de Google— que modelos
+ * Veo puede usar esa clave segun la propia API. Es lo que pinta la pantalla
+ * de Ajustes junto a cada modelo.
+ */
+router.get('/video/modelos', wrap(async (req) => {
+    const videomodelos = require('./videomodelos');
+    const settings = config.getSettings();
+    const salida = {
+        catalogo: videomodelos.listar(),
+        campos: { modelo: videomodelos.CAMPO_MODELO, resolucion: videomodelos.CAMPO_RESOLUCION },
+        elegido: videomodelos.coste(settings, 8),
+        masBarato: videomodelos.masBaratoDeTodos(),
+        veo: { disponibles: [], resuelto: '', error: '' },
+    };
+    if (config.getKey('gemini') && req.query.veo !== '0') {
+        try {
+            const gemini = providers.get('gemini');
+            salida.veo.disponibles = await gemini.listVideoModels();
+            salida.veo.resuelto = await gemini.resolverVeo(settings.models.geminiVideo);
+        } catch (err) {
+            salida.veo.error = err.message;
+        }
+    }
+    return salida;
+}));
+
+/* ------------------------------------------------- actualizaciones -- */
+
+router.get('/actualizaciones', wrap(async (req) => require('./actualizaciones').comprobar({
+    forzar: req.query.forzar === '1',
+})));
+
 /* ----------------------------------------------------- gasto y control -- */
 
 router.get('/gasto', wrap(async () => gasto.resumen()));

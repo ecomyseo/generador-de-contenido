@@ -269,7 +269,7 @@ No hacen falta todas. Con **una** ya puedes empezar. La combinación mínima rec
 | Solo probar el montaje | ninguna (usa imágenes tuyas subidas a mano) |
 | Imágenes + montaje | `GEMINI_API_KEY` |
 | Lo anterior + voz profesional | `+ ELEVENLABS_API_KEY` |
-| Lo anterior + vídeo animado | ya la tienes (Veo va con la de Gemini) |
+| Lo anterior + vídeo animado | ya la tienes (Veo va con la de Gemini) — o una de fal.ai, que sale aún más barato |
 | Lo anterior + música | ya la tienes (ElevenLabs Music) |
 
 Cómo darse de alta en cada servicio: **`03_GUIA_IAS_Y_ALTAS.md`**.
@@ -528,7 +528,9 @@ Los retoques **no borran el original**: se añaden como una variante nueva y que
 
 Al terminar verás que la línea de tiempo cambia: ahora las anchuras son las reales.
 
-**Paso 3 — Animar** *(opcional, es el paso caro)*. Convierte la imagen elegida en un clip con movimiento real. Tarda varios minutos por plano.
+**Paso 3 — Animar** *(opcional, es el paso caro)*. Convierte la imagen elegida en un clip con movimiento real.
+
+Es el único paso donde **el modelo que elijas multiplica la factura**. Con los que vienen de fábrica —Veo 3.1 Lite o MiniMax H3 Max Turbo— un clip de 8 segundos sale por unos 30-40 céntimos y tarda menos de un minuto; con Veo 3.1 estándar, ese mismo clip cuesta 3,20 €. En Ajustes, justo debajo del bloque donde eliges qué IA hace cada cosa, tienes escrito **lo que va a costar un clip con lo que tienes puesto**, y la lista de modelos sale con su precio por segundo al lado. Antes de lanzar una tanda, el botón de coste te da el total del episodio.
 
 > **Si te lo saltas no pasa nada:** el montaje aplica un movimiento de cámara suave (Ken Burns) leyendo la indicación del guion — «dolly-in» hace un acercamiento, «paneo de izquierda a derecha» hace un barrido, «tilt ascendente» sube. Para un documental queda perfectamente digno y es gratis.
 >

@@ -3143,6 +3143,107 @@ const KEY_INFO = {
     custom: ['Otro servicio compatible con OpenAI', 'https://platform.openai.com/docs/api-reference'],
 };
 
+/* Catalogo de modelos de video (id, precio por segundo, resoluciones). Se pide
+   una vez y se reutiliza mientras la pantalla siga abierta. */
+let catalogoVideo = null;
+
+function eurosCorto(n) {
+    if (!(n > 0)) { return 'gratis'; }
+    return n < 1 ? (n * 100).toFixed(0) + ' cent.' : n.toFixed(2).replace('.', ',') + ' €';
+}
+
+/**
+ * Pinta, junto al selector de proveedor de video, lo que va a costar un clip
+ * de 8 s con el modelo y la resolucion que hay puestos AHORA en los campos
+ * (sin guardar), y rellena las listas desplegables con el catalogo y el precio
+ * de cada modelo. Si hay clave de Google, dice ademas que Veo tiene esa clave
+ * y a cual resuelve "auto".
+ */
+async function pintarModelosVideo(s) {
+    const caja = document.getElementById('videoCosteBox');
+    try {
+        if (!catalogoVideo) {
+            catalogoVideo = await get('/video/modelos');
+        }
+    } catch (err) {
+        if (caja) { caja.innerHTML = ''; }
+        return;
+    }
+    const cat = catalogoVideo;
+
+    /* Listas desplegables por proveedor, del mas barato al mas caro. */
+    const porProveedor = {};
+    (cat.catalogo || []).forEach((m) => { (porProveedor[m.proveedor] = porProveedor[m.proveedor] || []).push(m); });
+    Object.entries(porProveedor).forEach(([p, lista]) => {
+        const dl = document.getElementById('dl-video-' + p);
+        if (!dl) { return; }
+        lista.sort((a, b) => a.precioMinimo - b.precioMinimo);
+        const extra = p === 'gemini' ? '<option value="auto">auto — el Veo mas barato que tenga tu clave</option>' : '';
+        dl.innerHTML = extra + lista.map((m) => `<option value="${esc(m.id)}">${esc(m.nombre)} — desde ${eurosCorto(m.precioMinimo)}/s${m.audio ? ' · audio' : ''}</option>`).join('');
+    });
+
+    if (!caja) { return; }
+
+    const calcular = () => {
+        const provSel = document.querySelector('[data-provider="video"]');
+        const prov = provSel ? provSel.value : (s.providers.video || '');
+        const campoM = (cat.campos.modelo || {})[prov];
+        const campoR = (cat.campos.resolucion || {})[prov];
+        const inM = campoM ? document.querySelector(`[data-model="${campoM}"]`) : null;
+        const inR = campoR ? document.querySelector(`[data-model="${campoR}"]`) : null;
+        let modelo = inM ? inM.value.trim() : '';
+        const res = inR ? inR.value.trim() : '';
+        let nota = '';
+        if (prov === 'gemini' && (!modelo || modelo.toLowerCase() === 'auto')) {
+            modelo = cat.veo.resuelto || 'veo-3.1-lite-generate-preview';
+            nota = cat.veo.disponibles.length
+                ? ` "auto" resuelve a <b>${esc(modelo)}</b> (tu clave tiene: ${cat.veo.disponibles.map(esc).join(', ')}).`
+                : ' "auto" elegira el Veo mas barato que tenga tu clave (ahora mismo no se ha podido consultar).';
+        }
+        const ficha = (cat.catalogo || []).find((m) => m.id === modelo);
+        let eurS;
+        if (ficha) {
+            const clave = Object.keys(ficha.precio).find((k) => k.toLowerCase() === res.toLowerCase());
+            eurS = ficha.precio['*'] !== undefined ? ficha.precio['*'] : (clave ? ficha.precio[clave] : Math.max(...Object.values(ficha.precio)));
+        }
+        const barato = cat.masBarato;
+        const clip = eurS !== undefined ? eurS * 8 : null;
+        caja.innerHTML = `
+      <div class="hint" style="margin:6px 0 10px">
+        <b>Video:</b> ${prov ? esc(prov) : 'sin proveedor'} · ${modelo ? esc(ficha ? ficha.nombre : modelo) : 'sin modelo'}${res && ficha && ficha.precio['*'] === undefined ? ' a ' + esc(res) : ''}
+        → ${clip !== null ? `<b>~${eurosCorto(clip)} por clip de 8 s</b> (${eurS.toFixed(3).replace('.', ',')} €/s)` : '<b>precio desconocido</b>: el modelo no esta en el catalogo, se estimara por el lado alto'}.
+        ${ficha && ficha.audio === false ? ' Este modelo no genera audio ni mueve los labios con el dialogo.' : ''}
+        ${barato && ficha && barato.id !== ficha.id && barato.precioMinimo < eurS ? ` El mas barato del catalogo es <b>${esc(barato.nombre)}</b> (${esc(barato.proveedor)}, ${eurosCorto(barato.precioMinimo)}/s).` : ''}
+        ${nota}
+      </div>`;
+    };
+    calcular();
+    /* Se recalcula al cambiar el proveedor o cualquier campo de modelo. */
+    document.querySelectorAll('[data-provider="video"], [data-model]').forEach((el) => {
+        el.addEventListener('input', calcular);
+        el.addEventListener('change', calcular);
+    });
+}
+
+/** Aviso de version nueva en Ajustes. Si GitHub no contesta, no se pinta nada. */
+async function pintarActualizacion() {
+    const caja = document.getElementById('actualizacionBox');
+    if (!caja) { return; }
+    try {
+        const a = await get('/actualizaciones');
+        if (a.hayNueva) {
+            caja.innerHTML = `<div class="hint" style="padding:10px 12px;border:1px solid var(--warn);border-radius:8px;margin-bottom:12px">
+              <b>Hay una version nueva: ${esc(a.ultima)}</b> (tienes la ${esc(a.actual)}).
+              <a href="${esc(a.url)}" target="_blank">Descargarla de GitHub</a>. Tus ajustes, claves y proyectos se conservan al actualizar.
+            </div>`;
+        } else {
+            caja.innerHTML = `<p class="hint" style="margin-bottom:12px">Version ${esc(a.actual)}${a.comprobado ? ' — es la ultima publicada' : ''}. <a href="${esc(a.url)}" target="_blank">Ver versiones en GitHub</a>.</p>`;
+        }
+    } catch (err) {
+        caja.innerHTML = '';
+    }
+}
+
 async function loadSettings() {
     const data = await get('/settings');
     state.settings = data.settings;
@@ -3403,17 +3504,26 @@ function renderSettings() {
 
     /* Modelos */
     const modelLabels = {
-        geminiImage: 'Gemini · imagen', geminiVideo: 'Gemini · video (Veo)', geminiText: 'Gemini · texto', geminiTts: 'Gemini · voz',
+        geminiImage: 'Gemini · imagen', geminiVideo: 'Gemini · video (Veo) — "auto" = el mas barato que tenga tu clave', geminiText: 'Gemini · texto', geminiTts: 'Gemini · voz',
+        geminiVideoResolution: 'Gemini · resolucion de video (720p barato / 1080p / 4k)',
+        geminiVideoAudio: 'Gemini · audio en los clips (no / si) — el montaje lo descarta igual',
         openaiImage: 'OpenAI · imagen', openaiTts: 'OpenAI · voz', openaiText: 'OpenAI · texto',
         claudeText: 'Claude · texto', elevenVoiceModel: 'ElevenLabs · voz', elevenMusicModel: 'ElevenLabs · musica',
         replicateImage: 'Replicate · imagen', replicateVideo: 'Replicate · video', replicateMusic: 'Replicate · musica',
-        falImage: 'fal · imagen', falVideo: 'fal · video', falMusic: 'fal · musica',
+        falImage: 'fal · imagen', falVideo: 'fal · video (MiniMax H3 / LTX / Kling)', falMusic: 'fal · musica',
+        falVideoResolution: 'fal · resolucion de video (480P / 768P en H3 · 1080p / 1440p / 2160p en LTX)',
         grokImage: 'Grok Imagine · imagen', grokVideo: 'Grok Imagine · video (lleva audio propio)',
         grokImageResolution: 'Grok Imagine · resolucion de imagen (1k / 2k)',
         grokVideoResolution: 'Grok Imagine · resolucion de video (480p / 720p / 1080p)',
     };
+    /* Los modelos de VIDEO llevan una lista desplegable con el catalogo y su
+       precio por segundo (videomodelos.js): es el campo donde una mala eleccion
+       multiplica la factura por ocho. Se puede seguir escribiendo a mano. */
+    const camposVideo = { geminiVideo: 'gemini', falVideo: 'fal', replicateVideo: 'replicate', freepikVideo: 'freepik', grokVideo: 'grok' };
     document.getElementById('modelBox').innerHTML = Object.entries(modelLabels).map(([k, label]) => `
-    <label class="field"><span>${label}</span><input type="text" data-model="${k}" value="${esc(s.models[k] || '')}"></label>`).join('');
+    <label class="field"><span>${label}</span><input type="text" data-model="${k}" value="${esc(s.models[k] || '')}" ${camposVideo[k] ? `list="dl-video-${camposVideo[k]}" autocomplete="off"` : ''}></label>`).join('')
+    + Object.values(camposVideo).map((p) => `<datalist id="dl-video-${p}"></datalist>`).join('');
+    pintarModelosVideo(s);
 
     /* Codificadores. Va aparte y sin esperar porque la PRIMERA vez tarda unos
        segundos: se prueba cada uno de verdad, ya que estar compilado en ffmpeg
@@ -3421,6 +3531,7 @@ function renderSettings() {
     pintarCodecs(s);
     pintarDisenos(s);
     pintarPlantillas();
+    pintarActualizacion();
 
     /* IA en tu ordenador y otros servicios */
     pintarIaLocal();

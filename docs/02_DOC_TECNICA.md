@@ -32,12 +32,12 @@ generador-de-contenido/
 │   └── providers/
 │       ├── index.js        Registro y enrutado capacidad -> proveedor
 │       ├── http.js         fetch con reintentos, backoff y timeouts
-│       ├── gemini.js       Imagen 4 · Veo · Gemini texto · Gemini TTS
+│       ├── gemini.js       Imagen · Veo 3.1 · Gemini texto · Gemini TTS
 │       ├── openai.js       gpt-image-1 · TTS · GPT
 │       ├── elevenlabs.js   Voz · Music · Sound effects
 │       ├── claude.js       Messages API (texto)
 │       ├── replicate.js    Flux · Kling · MusicGen (predicciones con sondeo)
-│       ├── fal.js          Flux · Kling · Veo · audio (síncrono)
+│       ├── fal.js          Flux (síncrono) · MiniMax H3 · LTX · Kling · Veo (por cola)
 │       ├── freepik.js      MAGNIFIC: upscale, relight, style · Mystic · Kling
 │       └── grok.js         Grok Imagine de xAI: imagen y vídeo (vídeo asíncrono)
 │
@@ -1303,3 +1303,121 @@ contexto— asi que encadenarlas solo servia para esperar.
 Ahora van **de tres en tres**. Tres y no mas: por encima de eso los proveedores empiezan a devolver
 429 y se tarda mas por los reintentos. Una tanda que falle del todo no tumba a las demas: esos
 bloques se quedan en el idioma original y se avisa en el log.
+
+## 33. Video: el catalogo de modelos (`videomodelos.js`)
+
+Hasta la version 0.5.0 el precio del video era **uno por proveedor** (`costes.js`) y
+el modelo un campo de texto libre sin ninguna pista. Eso escondia el mayor gasto
+evitable de todo el programa: por animar **la misma imagen**, con el mismo prompt,
+Veo 3.1 estandar cuesta 0,40 €/s y Veo 3.1 Lite 0,05 €/s. Ocho veces. Un episodio de
+8 clips de 8 segundos pasa de 25,60 € a 3,20 € cambiando una cadena de texto que
+nada en la pantalla invitaba a cambiar.
+
+`server/videomodelos.js` es la tabla de verdad: **por modelo y por resolucion**.
+Cada entrada lleva el proveedor que lo sirve, la **familia** (como se le habla), el
+precio por segundo en cada resolucion, las duraciones que acepta y si genera audio.
+
+De ahi beben cuatro sitios:
+
+| Quien | Para que |
+|---|---|
+| `costes.js` | La estimacion previa usa el precio del MODELO, no el del proveedor, y si hay uno mas barato del mismo proveedor lo dice |
+| `studio.js` | Escribe en el registro lo que va a costar el clip **antes** de pedirlo, y lo guarda en el plano (`costeEstimado`) |
+| `providers/*.js` | Redondea la duracion pedida a una que ese modelo acepte, y elige el cuerpo de la peticion segun la familia |
+| `public/app.js` | Ajustes ensena el precio por segundo junto a cada modelo y lo que sale un clip de 8 s con lo que hay puesto |
+
+**Un modelo que no este en el catalogo no rompe nada**: se estima con el precio alto
+del proveedor y se avisa de que es una estimacion. El campo sigue siendo libre.
+
+### 33.1 `auto`: que la API elija el barato
+
+El valor de fabrica de *Gemini · video* es **`auto`**. Con el, `resolverVeo()`
+pregunta a `GET /v1beta/models` que modelos `veo-*` puede usar **esa clave** y se
+queda con el primero de `VEO_PREFERENCIA` (Lite → Fast → estandar) que exista. La
+lista se cachea una hora.
+
+Asi el programa se pone al dia **solo**: cuando Google saque un Veo nuevo y lo
+anada a la lista de la clave, aparece sin tocar codigo ni publicar version. Es la
+misma idea que ya habia con los nombres de modelo como campo de texto, pero sin
+tener que enterarse el usuario.
+
+### 33.2 Los modelos caros de fabrica se cambian al arrancar
+
+`config.migrate()` tenia ya una tabla de modelos RETIRADOS (`DEAD_MODELS`). Se le ha
+anadido otra de modelos **caros de fabrica** (`VIDEO_CARO_DE_FABRICA`): si el ajuste
+guardado es **exactamente** el que venia de serie en una version anterior —es decir,
+si el usuario nunca lo toco— se cambia por el barato equivalente y se avisa por
+consola. La comparacion es con `===` a proposito: lo que alguien haya elegido a mano
+no se toca jamas.
+
+    veo-3.1-generate-preview                        -> auto
+    fal-ai/kling-video/v2/master/image-to-video      -> minimax/h3-max-turbo/image-to-video
+
+### 33.3 Cada familia habla distinto
+
+No hay un esquema de entrada comun, y el fallo tipico no da error: da un 422 que
+solo se ve pagando. Lo que espera cada una:
+
+| Familia | Duracion | Resolucion | Formato | Audio |
+|---|---|---|---|---|
+| **veo** (Gemini) | `durationSeconds` numero, solo 4 / 6 / 8 | `resolution` `720p`/`1080p`/`4k` | `aspectRatio` | siempre, no se puede apagar en esta API |
+| **h3** (MiniMax) | `duration` **numero**, 5 a 15 | `resolution` `480P`/`768P` | solo en texto a video | si |
+| **ltx** | `duration` **texto** de una lista cerrada | `resolution` `1080p`/`1440p`/`2160p` | — | `generate_audio` |
+| **kling** | `duration` **texto**, `"5"` o `"10"` | — | `aspect_ratio` | mudo (los v3 cobran +50 % con audio) |
+| **veofal** | `duration` `"8s"` | `resolution` | `aspect_ratio` | `generate_audio`, y **sin audio cuesta la mitad** |
+
+`fal.entradaVideo()` monta el cuerpo de cada una y esta **exportada a proposito**:
+`test-video.js` la comprueba entera sin red y sin gastar un centimo.
+
+### 33.4 El video de fal va por COLA
+
+`fal.run` es sincrono: la conexion se queda abierta hasta que el clip esta hecho.
+Con Kling (dos o tres minutos) se cortaba por el camino y, como fal cobra por
+peticion, el reintento **pagaba dos veces**. Ahora el video va por `queue.fal.run`:
+devuelve un `request_id` al instante y se sondea el estado. Se informa del puesto en
+la cola. La imagen y la musica siguen siendo sincronas porque tardan segundos.
+
+### 33.5 Parametros que Veo retira, y el filtro de contenido
+
+Dos cosas que aparecieron al probarlo de verdad contra la API el 7/9/2026, y que en
+las dos el sintoma era una pantalla de error inutil:
+
+1. **`negativePrompt` ya no existe en Veo 3.1.** La API responde
+   `400 · "negativePrompt isn't supported by this model"`. Antes el negativo de las
+   imagenes se heredaba al video y **dejaba muerto el boton de animar**. Ahora
+   `postTolerante()` lee del mensaje que parametro sobra, lo quita y repite; un 400
+   se contesta antes de generar nada, asi que reintentar no cuesta dinero. Es el
+   mismo patron que ya usaba `grok.js`. El `prompt` y la imagen no se sacrifican
+   nunca.
+2. **El filtro de contenido bloquea por el AUDIO.** Veo devuelve `done: true`, sin
+   video, con un `raiMediaFilteredCount` y el motivo *«we encountered an issue with
+   the audio for your prompt»*. Lo que se veia era `Veo termino sin video utilizable`
+   con 400 caracteres de JSON detras. Ahora `motivoFiltrado()` lo traduce a una frase
+   con la solucion dentro. **Y esa llamada ya se ha cobrado**, asi que la pista tiene
+   que llegar a la primera.
+
+Por eso los clips se piden **mudos** por defecto (`geminiVideoAudio: 'no'`): el
+montaje descarta el audio del clip de todas formas —el plano dura lo que dura la
+locucion y el clip se repite en bucle— y ademas es lo que mas veces dispara el
+filtro.
+
+**Ojo con lo que se dice de vuelta.** La API de Gemini **no admite** `generateAudio`
+(solo Vertex AI), asi que `postTolerante()` lo quita y el clip llega **con** banda
+sonora aunque se pidiera mudo. Por eso devuelve tambien la lista de lo que quito: si
+no, el programa anotaria «sin audio» en un fichero que lo lleva. Comprobado con
+`ffprobe`: pista `aac` presente.
+
+## 34. Aviso de version nueva (`actualizaciones.js`)
+
+No hay actualizador automatico y no lo va a haber: `electron-updater` necesita
+instaladores **firmados** y un servidor de actualizaciones; sin certificado, en
+Windows salta el SmartScreen igual y en macOS ni arranca.
+
+Lo que si se puede hacer sin nada de eso es preguntar a la API publica de GitHub
+cual es la ultima release, compararla con la version que corre y ensenar un aviso
+con el enlace en Ajustes. Una peticion cada seis horas, sin clave (GitHub admite 60
+por hora sin autenticar), con ocho segundos de espera maxima. **Si no hay red o
+GitHub no contesta, no se pinta nada**: un aviso de actualizacion no puede ser
+motivo de que una pantalla no cargue.
+
+La comparacion es por numero, no por texto: `0.10.0` es posterior a `0.9.0`.

@@ -101,9 +101,11 @@ function composeVideoPrompt(shot, settings, segundos, proveedor) {
        hablantes) NO se tumba la generacion del clip: se anima sin la nota de
        labios, que es exactamente como funcionaba antes. */
     try {
+        const prov = proveedor || settings.providers.video;
         const labios = require('./labios').paraPrompt(shot, settings, {
             segundos,
-            proveedor: proveedor || settings.providers.video,
+            proveedor: prov,
+            modelo: require('./videomodelos').configurado(settings, prov).modelo,
         });
         if (labios) {
             parts.push(labios);
@@ -565,8 +567,13 @@ async function generateShotVideo({ epN, shotId, providerId, promptOverride, dura
     const imageBuffer = imageFile && fs.existsSync(imageFile) ? fs.readFileSync(imageFile) : null;
     const mime = imageFile && /\.jpe?g$/i.test(imageFile) ? 'image/jpeg' : 'image/png';
 
+    /* Cuanto va a costar, ANTES de pedirlo. Sale del modelo elegido, no del
+       proveedor: es la cifra que hace que alguien cambie a Lite a tiempo. */
+    const coste = require('./videomodelos').coste(settings, seconds, providerId);
     if (ctx) {
-        ctx.log(`Animando ${shotId} (${seconds}s)...`);
+        ctx.log(`Animando ${shotId} (${seconds}s) con ${coste.nombre || coste.proveedor}`
+            + (coste.resolucion ? ` a ${coste.resolucion}` : '')
+            + ` — ~${coste.eurClip.toFixed(2).replace('.', ',')} €${coste.conocido ? '' : ' (modelo fuera del catalogo: estimacion)'}...`);
     }
 
     const args = {
@@ -590,6 +597,8 @@ async function generateShotVideo({ epN, shotId, providerId, promptOverride, dura
         file: relPath,
         provider: res.provider,
         model: res.model,
+        resolucion: res.resolucion || coste.resolucion || '',
+        costeEstimado: coste.eurClip,
         prompt,
         duration,
         tieneAudio: Boolean(res.tieneAudio),

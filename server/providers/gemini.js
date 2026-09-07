@@ -227,31 +227,211 @@ async function generateImageWithGemini({ prompt, aspect, count, model, baseImage
 
 /* ----------------------------------------------------------------- video -- */
 
+/* Orden de preferencia cuando el modelo de video es "auto": del mas barato al
+   mas caro. Lite cuesta 0,05 €/s; el estandar, 0,40 €/s, por el mismo plano. */
+const VEO_PREFERENCIA = [
+    'veo-3.1-lite-generate-preview',
+    'veo-3.1-fast-generate-preview',
+    'veo-3.1-generate-preview',
+];
+const VEO_POR_DEFECTO = VEO_PREFERENCIA[0];
+
+/* La lista de modelos de la API se pide una vez por hora como mucho: es gratis,
+   pero no hace falta preguntarla en cada clip. */
+let cacheModelos = { cuando: 0, lista: [] };
+
+/**
+ * Que modelos Veo puede usar ESTA clave, segun la propia API de Google.
+ *
+ * Esto es lo que permite que el programa se ponga al dia solo: cuando Google
+ * saque un Veo nuevo aparecera aqui sin tocar codigo, y con el modelo en
+ * "auto" se elegira el mas barato que exista de la lista de preferencia.
+ */
+async function listVideoModels() {
+    if (Date.now() - cacheModelos.cuando < 3600000 && cacheModelos.lista.length) {
+        return cacheModelos.lista;
+    }
+    const res = await getJson('gemini', `${BASE}?pageSize=200`, { headers: headers(), timeoutMs: 20000 });
+    const lista = (res.models || [])
+        .map((m) => String(m.name || '').replace(/^models\//, ''))
+        .filter((n) => /^veo-/i.test(n))
+        .sort();
+    cacheModelos = { cuando: Date.now(), lista };
+    return lista;
+}
+
+/**
+ * Resuelve "auto" (o vacio) al Veo mas barato que la clave pueda usar. Si la
+ * lista no se puede consultar, se va al Lite: es el barato y el que hay.
+ */
+async function resolverVeo(configurado) {
+    const v = String(configurado || '').trim();
+    if (v && v.toLowerCase() !== 'auto') {
+        return v;
+    }
+    try {
+        const disponibles = await listVideoModels();
+        const elegido = VEO_PREFERENCIA.find((m) => disponibles.includes(m));
+        if (elegido) {
+            return elegido;
+        }
+        /* Ninguno de los conocidos: el primero que huela a lite, o el primero. */
+        const lite = disponibles.find((m) => /lite/i.test(m));
+        if (lite || disponibles.length) {
+            return lite || disponibles[0];
+        }
+    } catch (err) {
+        console.warn('[gemini] no se pudo listar los modelos Veo:', err.message);
+    }
+    return VEO_POR_DEFECTO;
+}
+
+/* Parametros de Veo que se pueden sacrificar. `prompt` y la imagen jamas. */
+const VEO_OPCIONALES = ['negativePrompt', 'generateAudio', 'resolution', 'personGeneration', 'durationSeconds', 'aspectRatio'];
+
+/**
+ * Traduce el rechazo del filtro de contenido de Veo a una frase accionable.
+ *
+ * Veo devuelve `done: true` y, en vez del video, un `raiMediaFilteredCount`
+ * con el motivo. Sin esto el usuario ve "termino sin video utilizable" con
+ * 400 caracteres de JSON detras y no sabe si el fallo es suyo, del prompt o
+ * del programa. Y ojo: esta llamada YA se ha cobrado.
+ */
+function motivoFiltrado(op) {
+    const r = op?.response?.generateVideoResponse || op?.response || {};
+    if (!r.raiMediaFilteredCount) {
+        return null;
+    }
+    const razones = (r.raiMediaFilteredReasons || []).join(' ');
+    if (/audio/i.test(razones)) {
+        return 'Veo ha bloqueado el clip por el AUDIO que iba a generar. Este programa descarta el audio de los clips '
+            + '(la locucion es la que manda), asi que la solucion es pedirlo sin audio: en Ajustes > Modelos deja '
+            + '"Gemini - audio en los clips" en "no". Si ya esta en "no", quita del prompt las frases sobre hablar, '
+            + 'gritar o cantar.';
+    }
+    if (/person|people|child|face/i.test(razones)) {
+        return 'Veo ha bloqueado el clip por las PERSONAS que aparecen. Suele pasar con menores o con primeros planos '
+            + 'muy reconocibles. Prueba con un plano mas abierto o describe a la gente de forma generica.';
+    }
+    return 'Veo ha bloqueado el clip con su filtro de contenido: ' + (razones || 'sin motivo detallado')
+        + '. Reescribe el prompt evitando lo que pueda haberlo disparado.';
+}
+
+/**
+ * Que parametro rechaza la API, leido del mensaje de error.
+ *
+ * Veo cambia de version cada pocos meses y cada una admite unos parametros
+ * distintos: `negativePrompt` existia en Veo 2 y en Veo 3.1 responde 400
+ * "`negativePrompt` isn't supported by this model". Sin esto, un parametro
+ * retirado deja el boton de animar muerto hasta que alguien toque el codigo.
+ */
+function campoSobrante(err, campos) {
+    const texto = JSON.stringify(err?.payload || err?.message || '');
+    for (const campo of campos) {
+        const re = new RegExp(`\`?${campo}\`?[^\\n]{0,60}(isn't supported|is not supported|not supported|no longer|unknown|unexpected|invalid|unrecognized)|`
+            + `(unknown|unexpected|unrecognized|invalid)[^\\n]{0,40}\`?${campo}\`?`, 'i');
+        if (re.test(texto)) {
+            return campo;
+        }
+    }
+    return null;
+}
+
+/**
+ * Lanza la operacion de Veo y, si la rechaza por un parametro que ese modelo
+ * no admite, lo quita y repite. Un 400 se contesta ANTES de generar nada, asi
+ * que reintentar aqui no cuesta un centimo.
+ *
+ * Devuelve tambien QUE se quito, porque no es un detalle interno: la API de
+ * Gemini no admite `generateAudio` (solo Vertex AI), asi que al quitarlo el
+ * clip llega CON banda sonora aunque se hubiera pedido mudo. Si no se dijera,
+ * el programa anotaria "sin audio" en un fichero que lo lleva.
+ */
+async function postTolerante(url, instance, parameters, onProgress) {
+    let actual = Object.assign({}, parameters);
+    const quitados = [];
+
+    for (let intento = 0; intento <= VEO_OPCIONALES.length; intento++) {
+        try {
+            const op = await postJson('gemini', url, {
+                headers: headers(), body: { instances: [instance], parameters: actual }, timeoutMs: 120000,
+            });
+            return { op, quitados };
+        } catch (err) {
+            if (err?.status !== 400) {
+                throw err;
+            }
+            const sobra = campoSobrante(err, VEO_OPCIONALES.filter((c) => !quitados.includes(c) && c in actual));
+            if (!sobra) {
+                throw err;
+            }
+            delete actual[sobra];
+            quitados.push(sobra);
+            if (onProgress) {
+                onProgress(`  este modelo no admite "${sobra}": se quita y se repite`);
+            }
+        }
+    }
+    throw new Error('[gemini] Veo rechaza la peticion incluso sin parametros opcionales');
+}
+
 /**
  * Veo: operacion de larga duracion. Se lanza y se sondea hasta que termina.
  * Si se pasa una imagen, se usa como primer fotograma (image-to-video).
+ *
+ * Duracion: Veo solo acepta 4, 6 u 8 segundos; se redondea hacia arriba a la
+ * siguiente permitida. Resolucion: 720p por defecto (la barata); 1080p y 4k se
+ * eligen en Ajustes > Modelos. El audio va SIEMPRE incluido en el precio.
  */
-async function generateVideo({ prompt, imageBuffer, imageMime = 'image/png', durationSec = 8, aspect = '16:9', model, onProgress }) {
+async function generateVideo({ prompt, imageBuffer, imageMime = 'image/png', durationSec = 8, aspect = '16:9', model, resolution, negative, generateAudio, onProgress }) {
     const s = getSettings();
-    const chosen = (model || s.models.geminiVideo || 'veo-3.1-generate-preview').trim();
+    const videomodelos = require('../videomodelos');
+    const chosen = await resolverVeo(model || s.models.geminiVideo);
+    const res = String(resolution || s.models.geminiVideoResolution || '720p').trim().toLowerCase();
+    const segundos = videomodelos.duracion(chosen, durationSec, 8);
+    /* Por defecto, SIN audio. El montaje descarta el audio del clip (el plano
+       dura lo que dura la locucion y el clip se repite en bucle, asi que su
+       banda sonora sonaria cortada), y ademas es el audio lo que mas veces
+       dispara el filtro de contenido de Google. Se puede activar en Ajustes. */
+    const conAudio = generateAudio !== undefined
+        ? Boolean(generateAudio)
+        : String(s.models.geminiVideoAudio || 'no').toLowerCase() === 'si';
 
     const instance = { prompt };
     if (imageBuffer) {
         instance.image = { bytesBase64Encoded: imageBuffer.toString('base64'), mimeType: imageMime };
     }
 
-    const start = await postJson('gemini', `${BASE}/${chosen}:predictLongRunning`, {
-        headers: headers(),
-        body: {
-            instances: [instance],
-            parameters: {
-                aspectRatio: aspect,
-                durationSeconds: Math.round(durationSec),
-                personGeneration: 'allow_adult',
-            },
-        },
-        timeoutMs: 120000,
-    });
+    const parameters = {
+        aspectRatio: aspect === '9:16' ? '9:16' : '16:9',
+        durationSeconds: segundos,
+        resolution: res,
+        personGeneration: 'allow_adult',
+        generateAudio: conAudio,
+    };
+    /* `negative` solo se manda si lo pide quien llama. NO se hereda el negativo
+       de las imagenes: Veo 3.1 no admite `negativePrompt` y responde 400
+       "isn't supported by this model". Se deja el parametro por si un Veo
+       futuro lo acepta, y de eso ya se encarga postTolerante. */
+    const neg = String(negative || '').trim();
+    if (neg) {
+        parameters.negativePrompt = neg;
+    }
+
+    if (onProgress) {
+        onProgress(`Veo (${chosen}, ${res}, ${segundos}s, ~${(videomodelos.precioSegundo('gemini', chosen, res) * segundos).toFixed(2)} €)...`);
+    }
+
+    const { op: start, quitados } = await postTolerante(`${BASE}/${chosen}:predictLongRunning`, instance, parameters, onProgress);
+
+    /* Si la API no acepto `generateAudio`, el clip viene con la banda sonora
+       que Veo genera de serie: pedirlo mudo no sirvio de nada. Se dice la
+       verdad, porque el montaje decide con esto y el usuario lo lee en pantalla. */
+    const audioReal = quitados.includes('generateAudio') ? true : conAudio;
+    if (!conAudio && audioReal && onProgress) {
+        onProgress('  aviso: esta API no deja pedir el clip mudo, asi que llega con audio. '
+            + 'El montaje lo descarta igualmente.');
+    }
 
     const opName = start.name;
     if (!opName) {
@@ -269,6 +449,10 @@ async function generateVideo({ prompt, imageBuffer, imageMime = 'image/png', dur
             throw new Error('[gemini] Veo error: ' + JSON.stringify(op.error).slice(0, 400));
         }
         if (op.done) {
+            const filtrado = motivoFiltrado(op);
+            if (filtrado) {
+                throw new Error('[gemini] ' + filtrado);
+            }
             const resp = op.response || {};
             const samples = resp.generatedSamples || resp.generateVideoResponse?.generatedSamples || resp.predictions || [];
             for (const sample of samples) {
@@ -278,11 +462,11 @@ async function generateVideo({ prompt, imageBuffer, imageMime = 'image/png', dur
                        query, cualquier error de descarga la escupe entera en el
                        mensaje que se ve en pantalla y en el log. */
                     const buffer = await download(uri, { headers: headers() });
-                    return { buffer, ext: 'mp4', model: chosen, provider: 'gemini' };
+                    return { buffer, ext: 'mp4', model: chosen, provider: 'gemini', resolucion: res, segundos, tieneAudio: audioReal };
                 }
                 const b64 = sample.video?.bytesBase64Encoded || sample.bytesBase64Encoded;
                 if (b64) {
-                    return { buffer: Buffer.from(b64, 'base64'), ext: 'mp4', model: chosen, provider: 'gemini' };
+                    return { buffer: Buffer.from(b64, 'base64'), ext: 'mp4', model: chosen, provider: 'gemini', resolucion: res, segundos, tieneAudio: audioReal };
                 }
             }
             throw new Error('[gemini] Veo termino sin video utilizable: ' + JSON.stringify(op).slice(0, 400));
@@ -413,6 +597,12 @@ module.exports = {
     caps: ['image', 'video', 'text', 'voice', 'vision'],
     generateImage,
     generateVideo,
+    listVideoModels,
+    resolverVeo,
+    motivoFiltrado,
+    campoSobrante,
+    VEO_PREFERENCIA,
+    VEO_OPCIONALES,
     text,
     tts,
     analyzeImage,

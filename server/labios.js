@@ -77,9 +77,19 @@ const PERFILES = {
 };
 
 /** Perfil que le toca a un proveedor. Lo que no este en la lista va a `dialogo`,
-    que es el bloque completo: mas vale pasarse que quedarse corto con uno nuevo. */
-function perfilDe(proveedor) {
+    que es el bloque completo: mas vale pasarse que quedarse corto con uno nuevo.
+
+    Si se conoce el MODELO, manda el catalogo (videomodelos.js): fal sirve a la
+    vez a los Kling, que son mudos, y a MiniMax H3 y LTX, que generan audio y
+    entienden dialogo. Con el proveedor solo no se puede saber. */
+function perfilDe(proveedor, modelo) {
     const id = String(proveedor || '').trim().toLowerCase();
+    if (modelo) {
+        const ficha = require('./videomodelos').ficha(modelo);
+        if (ficha) {
+            return ficha.audio ? PERFILES.dialogo : PERFILES.mudo;
+        }
+    }
     for (const perfil of Object.values(PERFILES)) {
         if (perfil.proveedores.includes(id)) {
             return perfil;
@@ -235,6 +245,7 @@ function bloqueDialogo(partes, fichas, lista, idioma, perfil, segundos) {
  * @param {Array}  [opciones.reparto]    personajes; si falta se leen del proyecto
  * @param {number} [opciones.segundos]   duracion del clip
  * @param {string} [opciones.proveedor]  id del proveedor de video, para elegir perfil
+ * @param {string} [opciones.modelo]     modelo de video; si esta en el catalogo, decide el perfil
  * @returns {string} texto para pegar al prompt, o '' si no hay nada que decir
  */
 function paraPrompt(shot, ajustes, opciones) {
@@ -249,7 +260,7 @@ function paraPrompt(shot, ajustes, opciones) {
         return '';
     }
 
-    const perfil = perfilDe(o.proveedor);
+    const perfil = perfilDe(o.proveedor, o.modelo);
     const lista = o.reparto || personajes.del();
     const hablantes = partes.filter((b) => b.speaker);
 

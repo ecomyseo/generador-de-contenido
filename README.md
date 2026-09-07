@@ -360,7 +360,7 @@ Los tres se multiplican. En **Ajustes → Montaje** te dice qué ha encontrado e
 | **Guiones y prompts** | Claude · Gemini · OpenAI · Grok | Claude |
 | **Imágenes** | Gemini · **Grok Imagine** · Freepik (Mystic) · fal.ai (Flux) · Replicate · OpenAI | Gemini |
 | **Ampliar / reiluminar / estilo** | **Magnific** (Freepik) | Magnific |
-| **Vídeo** | Gemini (Veo) · **Grok Imagine** · fal.ai (Kling) · Replicate · Freepik | según presupuesto |
+| **Vídeo** | Gemini (**Veo 3.1** Lite/Fast/estándar) · fal.ai (**MiniMax H3**, LTX, Kling, Veo) · **Grok Imagine** · Replicate · Freepik | Veo 3.1 Lite o MiniMax H3 Max Turbo |
 | **Voz y clonado** | **ElevenLabs** · OpenAI TTS · Gemini TTS | ElevenLabs |
 | **Música** | ElevenLabs Music · Replicate · fal.ai | ElevenLabs |
 

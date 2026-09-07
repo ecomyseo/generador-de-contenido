@@ -24,6 +24,8 @@
  */
 'use strict';
 
+const videomodelos = require('./videomodelos');
+
 /* Por IMAGEN generada. */
 const IMAGEN = {
     gemini: 0.04,
@@ -36,7 +38,8 @@ const IMAGEN = {
     comfyui: 0,
 };
 
-/* Por SEGUNDO de video generado. Es lo caro con diferencia. */
+/* Por SEGUNDO de video generado, si el modelo no esta en videomodelos.js.
+   Es lo caro con diferencia; el precio real por modelo esta en ese catalogo. */
 const VIDEO = {
     gemini: 0.45,
     grok: 0.10,
@@ -119,13 +122,24 @@ function estimar({ operacion, episode, settings, soloFaltantes = true }) {
         const planos = soloFaltantes
             ? cuenta((s) => !(s.videos || []).length && s.selectedImage)
             : shots.filter((s) => s.selectedImage).length;
-        const segundos = planos * 6;    // los clips por defecto son de 6 s
-        const total = segundos * precio('video', prov.video, 0.30);
+        /* El precio sale del MODELO elegido, no del proveedor: entre el Veo
+           estandar y el Lite hay ocho veces, con la misma clave. */
+        const clip = videomodelos.coste(settings, 8, prov.video);
+        const segundos = planos * clip.segundos;
+        const total = segundos * clip.eurSegundo;
+        const barato = videomodelos.masBarato(prov.video);
+        let consejo = '. Es con diferencia lo mas caro: monta primero con Ken Burns y anima solo lo que lo pida.';
+        if (barato && clip.conocido && barato.id !== clip.modelo && videomodelos.precioMinimo(barato) < clip.eurSegundo) {
+            consejo += ` Con ${barato.nombre} (${barato.id}) saldria a ${euros(segundos * videomodelos.precioMinimo(barato))}.`;
+        }
         return {
             operacion, unidades: planos, total, gratis: total === 0,
             texto: euros(total),
-            detalle: `${planos} clips de ~6 s = ${segundos} s con ${prov.video}`
-                + '. Es con diferencia lo mas caro: monta primero con Ken Burns y anima solo lo que lo pida.',
+            detalle: `${planos} clips de ~${clip.segundos} s = ${segundos} s con ${clip.nombre || prov.video}`
+                + (clip.resolucion ? ` a ${clip.resolucion}` : '')
+                + ` (${clip.eurSegundo.toFixed(3).replace('.', ',')} €/s)` + consejo,
+            modelo: clip.modelo,
+            eurSegundo: clip.eurSegundo,
         };
     }
 
