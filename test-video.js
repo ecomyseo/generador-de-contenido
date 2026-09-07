@@ -223,7 +223,25 @@ console.log('\n=== CATALOGO DE MODELOS DE VIDEO ===\n');
         /filtro de contenido/.test(gemini.motivoFiltrado({ response: { generateVideoResponse: { raiMediaFilteredCount: 1 } } })));
 }
 
-/* 10. Comparador de versiones del aviso de actualizacion. ------------------- */
+/* 10. Errores de fal traducidos a algo accionable. -------------------------- */
+{
+    /* El 403 es el que devolvio la API de verdad el 7/9/2026 con saldo a cero. */
+    const sinSaldo = { status: 403, body: { detail: 'User is locked. Reason: Exhausted balance. Top up your balance at fal.ai/dashboard/billing.' } };
+    const m = fal.explain(sinSaldo).message;
+    comprobar('sin saldo: lo dice en castellano y sin JSON', /SIN SALDO/.test(m) && !/detail/.test(m), m);
+    comprobar('sin saldo: da el enlace para recargar', m.includes('fal.ai/dashboard/billing'));
+    comprobar('sin saldo: aclara que la clave NO es el problema', /clave es correcta/i.test(m));
+    comprobar('401: manda a regenerar la clave', /no reconoce la clave/.test(fal.explain({ status: 401, body: {} }).message));
+    comprobar('401: recuerda el formato id:secreto', /id:secreto/.test(fal.explain({ status: 401, body: {} }).message));
+    comprobar('404: dice que el modelo no existe', fal.explain({ status: 404, body: {} }).message.includes('no existe en fal.ai'));
+    comprobar('422: enseña lo que rechazo la API', /rechazado los parametros/.test(fal.explain({ status: 422, body: { detail: 'duration' } }).message));
+    /* Un error que no es de fal (red caida, por ejemplo) se deja pasar tal cual:
+       inventarle una explicacion seria peor que no dar ninguna. */
+    const raro = new Error('socket hang up');
+    comprobar('un error desconocido se deja intacto', fal.explain(raro) === raro);
+}
+
+/* 11. Comparador de versiones del aviso de actualizacion. ------------------- */
 {
     comprobar('0.5.0 < 0.6.0', actualizaciones.esMasNueva('0.5.0', 'v0.6.0'));
     comprobar('0.6.0 no es mas nueva que 0.6.0', !actualizaciones.esMasNueva('v0.6.0', 'v0.6.0'));

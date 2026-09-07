@@ -92,6 +92,39 @@ async function runQueue(modelId, input, { timeoutMs = 1200000, onProgress, etiqu
     throw new Error(`[fal] agotado el tiempo de espera (${Math.round(timeoutMs / 60000)} min)`);
 }
 
+/**
+ * Traduce los errores tipicos de fal a algo que se pueda accionar.
+ *
+ * Lo que llegaba antes a la pantalla era el JSON crudo del servicio:
+ * `[fal] HTTP 403: {"detail":"User is locked. Reason: Exhausted balance..."}`.
+ * Se entiende si sabes ingles y sabes que fal va con saldo prepago; si no, no
+ * dice ni que el problema es la cuenta y no el programa. Es el mismo criterio
+ * que `gemini.js`: el mensaje tiene que decir QUE pasa y QUE hacer.
+ */
+function explain(err) {
+    const texto = JSON.stringify(err && (err.body || err.message) || err);
+    if (/exhausted balance|user is locked|insufficient/i.test(texto)) {
+        return new Error('Tu cuenta de fal.ai se ha quedado SIN SALDO. fal funciona con saldo prepago, no con '
+            + 'factura a mes vencido. Recargala en https://fal.ai/dashboard/billing y vuelve a intentarlo. '
+            + 'La clave es correcta: el problema es solo el saldo.');
+    }
+    if (err && err.status === 401) {
+        return new Error('fal.ai no reconoce la clave. Generala de nuevo en https://fal.ai/dashboard/keys y '
+            + 'pegala en Ajustes > Claves de API. El formato es "id:secreto", con los dos puntos.');
+    }
+    if (err && err.status === 404) {
+        return new Error('Ese modelo no existe en fal.ai, o ha cambiado de nombre. Mira el identificador exacto en '
+            + 'https://fal.ai/models y corrigelo en Ajustes > Modelos. En la lista desplegable del campo tienes '
+            + 'los que el programa conoce, con su precio.');
+    }
+    if (err && err.status === 422) {
+        return new Error('fal.ai ha rechazado los parametros de la peticion: ' + String(texto).slice(0, 300)
+            + '\n\nSuele ser una duracion o una resolucion que ese modelo no admite. Cada familia acepta las suyas; '
+            + 'las que el programa conoce estan en Ajustes, en la lista del campo del modelo.');
+    }
+    return err;
+}
+
 function collectUrls(res) {
     const urls = [];
     const visit = (node) => {
@@ -118,7 +151,15 @@ function collectUrls(res) {
     return urls;
 }
 
-async function generateImage({ prompt, aspect = '16:9', count = 1, model }) {
+async function generateImage(args) {
+    try {
+        return await generateImageInner(args);
+    } catch (err) {
+        throw explain(err);
+    }
+}
+
+async function generateImageInner({ prompt, aspect = '16:9', count = 1, model }) {
     const s = getSettings();
     const chosen = (model || s.models.falImage || 'fal-ai/flux-pro/v1.1-ultra').trim();
     const res = await run(chosen, {
@@ -210,7 +251,15 @@ function entradaVideo({ modelId, prompt, img, durationSec, aspect, resolution, g
     return input;
 }
 
-async function generateVideo({ prompt, imageUrl, imageDataUri, durationSec = 5, aspect = '16:9', model, resolution, generateAudio, onProgress }) {
+async function generateVideo(args) {
+    try {
+        return await generateVideoInner(args);
+    } catch (err) {
+        throw explain(err);
+    }
+}
+
+async function generateVideoInner({ prompt, imageUrl, imageDataUri, durationSec = 5, aspect = '16:9', model, resolution, generateAudio, onProgress }) {
     const s = getSettings();
     const chosen = (model || s.models.falVideo || 'minimax/h3-max-turbo/image-to-video').trim();
     const res = String(resolution || s.models.falVideoResolution || '').trim();
@@ -240,7 +289,15 @@ async function generateVideo({ prompt, imageUrl, imageDataUri, durationSec = 5, 
     };
 }
 
-async function music({ prompt, durationSec = 120, model }) {
+async function music(args) {
+    try {
+        return await musicInner(args);
+    } catch (err) {
+        throw explain(err);
+    }
+}
+
+async function musicInner({ prompt, durationSec = 120, model }) {
     const s = getSettings();
     const chosen = (model || s.models.falMusic || 'fal-ai/stable-audio').trim();
     const res = await run(chosen, {
@@ -265,4 +322,5 @@ module.exports = {
     runQueue,
     entradaVideo,
     familiaDe,
+    explain,
 };
